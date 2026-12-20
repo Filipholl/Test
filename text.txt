@@ -1,0 +1,2531 @@
+<!DOCTYPE html>
+<html lang="cs" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>ASČR Praha-západ • MDT</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts: Inter & JetBrains Mono -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;600;700;800&display=swap" rel="stylesheet">
+    <!-- Leaflet.js 1.9.4 (OpenStreetMap without API key) -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script>
+        if (typeof tailwind !== 'undefined') {
+            tailwind.config = {
+                darkMode: 'class',
+                theme: {
+                    extend: {
+                        fontFamily: {
+                            sans: ['Inter', 'system-ui', 'sans-serif'],
+                            mono: ['JetBrains Mono', 'monospace'],
+                        },
+                        colors: {
+                            ascr: {
+                                red: '#C8102E',
+                                yellow: '#FCD116',
+                                darkbg: '#090F1D',
+                                darkcard: '#111827',
+                                darkpanel: '#1E293B',
+                                lightbg: '#F1F5F9',
+                            }
+                        }
+                    }
+                }
+            };
+        }
+    </script>
+    <style>
+        .hidden { display: none !important; }
+        body { margin: 0; font-family: 'Inter', system-ui, sans-serif; }
+        .font-mono, .tabular-nums { font-variant-numeric: tabular-nums; }
+        button, select, input, textarea { touch-action: manipulation; }
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+        /* 1.5s Hold-to-confirm button */
+        .hold-btn {
+            position: relative;
+            overflow: hidden;
+            user-select: none;
+            -webkit-user-select: none;
+            -webkit-touch-callout: none;
+        }
+        .hold-progress {
+            position: absolute;
+            inset: 0 auto 0 0;
+            width: 0%;
+            background: rgba(252, 209, 22, 0.5);
+            pointer-events: none;
+            transition: width 0.04s linear;
+        }
+
+        /* Pulsing VRZ beacon bar */
+        @keyframes vrz-sweep {
+            0%, 100% { background-position: 0% 50%; }
+            50% { background-position: 100% 50%; }
+        }
+        .vrz-topbar {
+            background: linear-gradient(90deg, #1D4ED8 0%, #3B82F6 25%, #C8102E 50%, #EF4444 75%, #1D4ED8 100%);
+            background-size: 260% 100%;
+            animation: vrz-sweep 1.1s linear infinite;
+        }
+
+        /* Pulsing live GPS vehicle marker */
+        @keyframes gps-pulse {
+            0% { transform: scale(0.75); opacity: 0.9; }
+            100% { transform: scale(2.1); opacity: 0; }
+        }
+        .gps-dot-wrap {
+            position: relative;
+            width: 22px;
+            height: 22px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .gps-dot-ring {
+            position: absolute;
+            inset: 0;
+            border-radius: 9999px;
+            border: 3px solid #10B981;
+            animation: gps-pulse 1.6s ease-out infinite;
+        }
+        .gps-dot-core {
+            width: 12px;
+            height: 12px;
+            border-radius: 9999px;
+            background: #10B981;
+            border: 2px solid #ffffff;
+            box-shadow: 0 0 8px rgba(16, 185, 129, 0.9);
+            position: relative;
+            z-index: 2;
+        }
+
+        #main-map, #dispatch-map {
+            width: 100%;
+            height: 100%;
+            min-height: 360px;
+            z-index: 1;
+            background: #e2e8f0;
+        }
+        .offline-grid {
+            background-image:
+                linear-gradient(to right, rgba(148,163,184,0.22) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(148,163,184,0.22) 1px, transparent 1px);
+            background-size: 36px 36px;
+        }
+        canvas.sig-canvas { touch-action: none; cursor: crosshair; }
+
+        /* Print output A4 (SEVT 24 003 205) */
+        #print-only-sheet { display: none; }
+        @media print {
+            body > *:not(#print-only-sheet) { display: none !important; }
+            #print-only-sheet {
+                display: block !important;
+                background: #ffffff !important;
+                color: #000000 !important;
+                padding: 6mm;
+                font-family: Arial, 'Inter', sans-serif;
+                font-size: 10px;
+            }
+            @page { size: A4 portrait; margin: 8mm; }
+        }
+    </style>
+</head>
+<body class="bg-ascr-lightbg dark:bg-ascr-darkbg text-slate-900 dark:text-slate-100 font-sans antialiased h-screen flex flex-col overflow-hidden select-none">
+
+    <!-- Error banner (only shown if a runtime error ever occurs) -->
+    <div id="js-error-bar" class="hidden bg-red-700 text-white px-3 py-2 text-xs font-bold flex items-center justify-between gap-2 shrink-0 z-[200]">
+        <span id="js-error-text" class="break-words"></span>
+        <button type="button" onclick="document.getElementById('js-error-bar').classList.add('hidden')" class="px-2 py-0.5 rounded bg-black/30">✕</button>
+    </div>
+
+    <!-- =================================================================
+         1. LOGIN SCREEN (#view-login) — Clean dark theme, NO presets/hints
+    ================================================================== -->
+    <div id="view-login" class="fixed inset-0 z-[150] bg-slate-950 text-white flex items-center justify-center p-4 overflow-y-auto">
+        <div class="w-full max-w-md bg-slate-900 rounded-3xl border border-slate-800 shadow-2xl p-6 space-y-5 my-auto">
+            <div class="flex flex-col items-center text-center space-y-2">
+                <!-- Inline SVG Logo: Záchranná služba ASČR Praha-západ -->
+                <div class="w-20 h-20 drop-shadow-xl">
+                    <svg viewBox="0 0 200 200" class="w-full h-full" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="ASČR Praha-západ">
+                        <defs>
+                            <path id="lgn_top" d="M 27,100 A 73,73 0 0,1 173,100" />
+                            <path id="lgn_bot" d="M 19,100 A 81,81 0 0,0 181,100" />
+                        </defs>
+                        <circle cx="100" cy="100" r="98" fill="#C8102E" />
+                        <circle cx="100" cy="100" r="92" fill="#FCD116" />
+                        <circle cx="100" cy="100" r="61" fill="#C8102E" />
+                        <rect x="81" y="45" width="38" height="110" fill="#FCD116" />
+                        <rect x="45" y="81" width="110" height="38" fill="#FCD116" />
+                        <text x="100" y="131" text-anchor="middle" font-family="Georgia, serif" font-weight="900" font-size="92" fill="#C8102E">S</text>
+                        <text font-family="Inter, Arial, sans-serif" font-weight="900" font-size="14" letter-spacing="0.9" fill="#C8102E">
+                            <textPath href="#lgn_top" startOffset="50%" text-anchor="middle">ZÁCHRANNÁ SLUŽBA ASČR</textPath>
+                        </text>
+                        <text font-family="Inter, Arial, sans-serif" font-weight="900" font-size="15" letter-spacing="1.4" fill="#C8102E">
+                            <textPath href="#lgn_bot" startOffset="50%" text-anchor="middle">PRAHA - ZÁPAD</textPath>
+                        </text>
+                    </svg>
+                </div>
+                <div>
+                    <h1 class="text-xl font-black tracking-tight">ASČR Praha-západ • MDT</h1>
+                    <p class="text-xs text-slate-400">Přihlášení do terminálu</p>
+                </div>
+            </div>
+
+            <!-- Role toggle -->
+            <div class="grid grid-cols-2 gap-1.5 bg-slate-950 p-1 rounded-2xl border border-slate-800">
+                <button type="button" id="lgn-role-crew" onclick="setLoginRole('crew')" class="h-11 rounded-xl font-extrabold text-xs bg-ascr-red text-white shadow transition-all">🚑 Posádka</button>
+                <button type="button" id="lgn-role-disp" onclick="setLoginRole('dispatch')" class="h-11 rounded-xl font-extrabold text-xs text-slate-400 hover:text-white transition-all">🖥️ Dispečink</button>
+            </div>
+
+            <!-- Manual Login Form -->
+            <form onsubmit="handleLogin(event)" class="space-y-3 text-sm" autocomplete="off">
+                <div>
+                    <label class="block text-[11px] font-bold uppercase text-slate-400 mb-1">Uživatelské jméno</label>
+                    <input id="lgn-user" type="text" required autocomplete="off" placeholder="Uživatelské jméno" class="w-full h-12 px-4 rounded-xl bg-slate-950 border border-slate-700 text-white font-bold outline-none focus:ring-2 focus:ring-ascr-yellow">
+                </div>
+                <div>
+                    <label class="block text-[11px] font-bold uppercase text-slate-400 mb-1">Heslo</label>
+                    <input id="lgn-pass" type="password" required autocomplete="off" placeholder="Heslo" class="w-full h-12 px-4 rounded-xl bg-slate-950 border border-slate-700 text-white font-bold outline-none focus:ring-2 focus:ring-ascr-yellow">
+                </div>
+                <p id="lgn-err" class="hidden text-xs font-bold text-red-400 bg-red-950/60 border border-red-700/60 rounded-xl p-2.5"></p>
+                <button type="submit" class="w-full py-3.5 rounded-2xl bg-ascr-red hover:bg-red-700 text-white font-black text-base shadow-lg">Přihlásit se do systému</button>
+            </form>
+
+            <!-- Live Czech Clock on 2 lines (never shows placeholders) -->
+            <div class="pt-3 border-t border-slate-800 text-center">
+                <div id="lgn-clock" class="flex flex-col items-center justify-center gap-0.5 text-center leading-snug text-slate-300">
+                    <span id="lgn-date-line" class="text-xs font-bold">Načítám datum…</span>
+                    <span id="lgn-time-line" class="font-mono font-bold text-base text-ascr-yellow tracking-wider">00:00:00</span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- =================================================================
+         2. MAIN APP SHELL (SHOWN AFTER LOGIN)
+    ================================================================== -->
+    <div id="app-shell" class="hidden flex-1 flex flex-col min-h-0 overflow-hidden">
+        <!-- VRZ Beacon Bar -->
+        <div id="vrz-bar" class="hidden shrink-0 z-50">
+            <div class="h-1.5 vrz-topbar"></div>
+            <div class="bg-blue-950 text-blue-100 text-[11px] font-bold px-3 py-1 text-center">
+                REŽIM VRZ (VIZUÁLNÍ + ZVUKOVÁ SIGNALIZACE)
+            </div>
+        </div>
+
+        <!-- TOP HEADER -->
+        <header class="bg-slate-950 text-white border-b border-slate-800 shadow-lg shrink-0 z-40 px-3 py-2 flex items-center justify-between gap-2 flex-wrap">
+            <div class="flex items-center gap-2.5 min-w-0">
+                <div class="w-10 h-10 shrink-0">
+                    <svg viewBox="0 0 200 200" class="w-full h-full" xmlns="http://www.w3.org/2000/svg">
+                        <circle cx="100" cy="100" r="98" fill="#C8102E" />
+                        <circle cx="100" cy="100" r="92" fill="#FCD116" />
+                        <circle cx="100" cy="100" r="61" fill="#C8102E" />
+                        <rect x="81" y="45" width="38" height="110" fill="#FCD116" />
+                        <rect x="45" y="81" width="110" height="38" fill="#FCD116" />
+                        <text x="100" y="131" text-anchor="middle" font-family="Georgia, serif" font-weight="900" font-size="92" fill="#C8102E">S</text>
+                    </svg>
+                </div>
+                <div class="leading-tight min-w-0">
+                    <div class="font-extrabold text-sm truncate">ASČR Praha-západ</div>
+                    <div class="text-[11px] text-slate-300 truncate">
+                        <span id="hdr-car" class="font-mono font-black text-ascr-yellow">—</span> • <span id="hdr-medic">—</span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="flex items-center gap-1.5 flex-wrap justify-end">
+                <!-- Admin quick view switcher -->
+                <div id="admin-view-switcher" class="hidden items-center gap-1 bg-slate-900 p-1 rounded-xl border border-slate-700">
+                    <button type="button" onclick="adminSwitchView('admin')" class="px-2 py-1 rounded-lg text-[11px] font-extrabold bg-amber-500 text-slate-950">👑 Admin</button>
+                    <button type="button" onclick="adminSwitchView('dispatch')" class="px-2 py-1 rounded-lg text-[11px] font-extrabold bg-slate-800 hover:bg-slate-700 text-white">🖥️ Dispečink</button>
+                    <button type="button" onclick="adminSwitchView('crew')" class="px-2 py-1 rounded-lg text-[11px] font-extrabold bg-slate-800 hover:bg-slate-700 text-white">🚑 Posádka</button>
+                </div>
+
+                <!-- Status button (opens 1.5s hold sheet) -->
+                <button type="button" id="hdr-status-btn" onclick="openStatusHoldSheet()" class="h-9 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs flex items-center gap-1.5 shadow">
+                    <span id="hdr-status-text">Volní / U Včely</span> <span>▾</span>
+                </button>
+                <!-- Live GPS Badge -->
+                <button type="button" id="hdr-gps-btn" onclick="handleGpsBadgeClick()" class="hidden h-9 px-2.5 rounded-xl bg-amber-600/25 border border-amber-500/60 text-amber-300 text-[11px] font-extrabold flex items-center gap-1.5" title="Kliknutím vycentrujete mapu nebo znovu vyžádáte GPS">
+                    <span id="hdr-gps-dot" class="w-2 h-2 rounded-full bg-amber-400"></span>
+                    <span id="hdr-gps-text">Čeká na GPS</span>
+                </button>
+                <button type="button" id="vrz-btn" onclick="toggleVRZ()" class="h-9 px-2.5 rounded-xl bg-slate-800 border border-slate-600 text-xs font-extrabold flex items-center gap-1">
+                    <span id="vrz-dot" class="w-2 h-2 rounded-full bg-slate-400"></span> VRZ
+                </button>
+                <button type="button" onclick="toggleSound()" class="w-9 h-9 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center" title="Zvuky"><span id="sound-icon">🔊</span></button>
+                <button type="button" onclick="toggleTheme()" class="w-9 h-9 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center" title="Den / Noc"><span id="theme-icon">☀️</span></button>
+                <div class="hidden md:block text-right pl-1.5 font-mono leading-tight border-l border-slate-800">
+                    <div id="clock-time" class="text-xs font-extrabold">00:00:00</div>
+                    <div id="clock-date" class="text-[10px] text-slate-400">20.12.2026</div>
+                </div>
+                <button type="button" onclick="logout()" class="h-9 px-2.5 rounded-xl bg-slate-800 hover:bg-red-700 text-xs font-extrabold">Odhlásit</button>
+            </div>
+        </header>
+
+        <!-- INCOMING ORDER BANNER FROM DISPATCH -->
+        <div id="incoming-order-banner" class="hidden bg-amber-500 text-slate-950 px-4 py-2.5 flex items-center justify-between gap-2 shrink-0 z-30 shadow-lg">
+            <div class="text-xs sm:text-sm font-black truncate">🚨 Nová jízda od dispečinku: <span id="incoming-order-text"></span></div>
+            <div class="flex items-center gap-1.5 shrink-0">
+                <button type="button" onclick="acceptIncomingOrder()" class="px-3 py-1.5 rounded-xl bg-slate-950 text-white text-xs font-extrabold">Otevřít</button>
+                <button type="button" onclick="document.getElementById('incoming-order-banner').classList.add('hidden')" class="px-2 py-1 rounded-lg bg-black/15 font-black text-xs">✕</button>
+            </div>
+        </div>
+
+        <!-- =============================================================
+             VIEW A: CREW TERMINAL (#view-crew)
+        ============================================================== -->
+        <div id="view-crew" class="flex-1 flex min-h-0 overflow-hidden">
+            <aside class="hidden md:flex flex-col w-20 lg:w-60 bg-white dark:bg-ascr-darkcard border-r border-slate-200 dark:border-slate-800 p-2 lg:p-3 shrink-0 justify-between">
+                <nav class="space-y-1">
+                    <button type="button" onclick="switchTab('active')" data-tab="active" class="side-tab w-full min-h-[44px] px-3 rounded-xl flex items-center justify-center lg:justify-start gap-3 text-sm font-bold"><span>🚑</span><span class="hidden lg:inline">Aktivní jízda</span></button>
+                    <button type="button" onclick="switchTab('queue')" data-tab="queue" class="side-tab w-full min-h-[44px] px-3 rounded-xl flex items-center justify-center lg:justify-start gap-3 text-sm font-bold"><span>📋</span><span class="hidden lg:inline">Přehled jízd</span><span id="badge-queue" class="hidden lg:inline-flex ml-auto px-2 py-0.5 rounded-full text-[11px] font-black bg-ascr-yellow text-slate-950">0</span></button>
+                    <button type="button" onclick="switchTab('map')" data-tab="map" class="side-tab w-full min-h-[44px] px-3 rounded-xl flex items-center justify-center lg:justify-start gap-3 text-sm font-bold"><span>🗺️</span><span class="hidden lg:inline">Mapa (OSM)</span></button>
+                    <button type="button" onclick="switchTab('hospitals')" data-tab="hospitals" class="side-tab w-full min-h-[44px] px-3 rounded-xl flex items-center justify-center lg:justify-start gap-3 text-sm font-bold"><span>🏥</span><span class="hidden lg:inline">Nemocnice</span></button>
+                    <button type="button" onclick="switchTab('stazka')" data-tab="stazka" class="side-tab w-full min-h-[44px] px-3 rounded-xl flex items-center justify-center lg:justify-start gap-3 text-sm font-bold"><span>📄</span><span class="hidden lg:inline">Kniha &amp; Stazka</span></button>
+                    <button type="button" onclick="switchTab('contacts')" data-tab="contacts" class="side-tab w-full min-h-[44px] px-3 rounded-xl flex items-center justify-center lg:justify-start gap-3 text-sm font-bold"><span>📞</span><span class="hidden lg:inline">Kontakty</span></button>
+                    <button type="button" onclick="switchTab('chat')" data-tab="chat" class="side-tab w-full min-h-[44px] px-3 rounded-xl flex items-center justify-center lg:justify-start gap-3 text-sm font-bold"><span>💬</span><span class="hidden lg:inline">Chat</span></button>
+                    <button type="button" onclick="switchTab('settings')" data-tab="settings" class="side-tab w-full min-h-[44px] px-3 rounded-xl flex items-center justify-center lg:justify-start gap-3 text-sm font-bold"><span>⚙️</span><span class="hidden lg:inline">Nastavení &amp; Zálohy</span></button>
+                </nav>
+                <div class="hidden lg:block p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-[11px] font-bold truncate" id="side-base-lbl">📍 Zbraslav, U Včely</div>
+            </aside>
+
+            <main class="flex-1 min-h-0 overflow-y-auto pb-24 md:pb-6">
+                <section id="tab-active" class="p-3 sm:p-5 max-w-5xl mx-auto space-y-4"></section>
+
+                <section id="tab-queue" class="hidden p-3 sm:p-5 max-w-5xl mx-auto space-y-4">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h2 class="text-xl font-extrabold">Přehled jízd (více pacientů)</h2>
+                        <button type="button" onclick="openNewJobModal()" class="h-11 px-4 rounded-xl bg-ascr-red text-white font-extrabold text-sm">+ Nová jízda</button>
+                    </div>
+                    <div id="queue-list" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+                </section>
+
+                <section id="tab-map" class="hidden h-full flex flex-col">
+                    <div class="bg-white dark:bg-ascr-darkcard border-b border-slate-200 dark:border-slate-800 p-2.5 space-y-2 shrink-0">
+                        <div class="flex flex-wrap items-center gap-2">
+                            <select id="route-from" onchange="computeRoute(false)" class="flex-1 min-w-[140px] h-10 px-2 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-bold"></select>
+                            <select id="route-to" onchange="onRouteToChange();computeRoute(false)" class="flex-1 min-w-[140px] h-10 px-2 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-xs font-bold"></select>
+                            <input id="route-to-custom" placeholder="Zadejte vlastní adresu (např. domů)…" class="hidden flex-1 min-w-[180px] h-10 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 border border-ascr-red/60 text-xs font-bold">
+                            <button type="button" onclick="computeRoute(true)" class="h-10 px-3 rounded-xl bg-blue-600 text-white text-xs font-extrabold">Trasa</button>
+                            <button type="button" onclick="locateMyGPS()" class="h-10 px-3 rounded-xl bg-emerald-600 text-white text-xs font-extrabold">📍 GPS</button>
+                        </div>
+                        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <div id="route-metrics" class="flex gap-1.5 font-mono font-bold"></div>
+                            <div class="flex gap-1.5 flex-wrap">
+                                <button type="button" onclick="setBasemap('osm')" id="bm-osm" class="px-2.5 py-1 rounded-lg bg-ascr-red text-white font-bold">Normální</button>
+                                <button type="button" onclick="setBasemap('light')" id="bm-light" class="px-2.5 py-1 rounded-lg bg-slate-200 dark:bg-slate-800 font-bold">Světlá</button>
+                                <button type="button" onclick="setBasemap('dark')" id="bm-dark" class="px-2.5 py-1 rounded-lg bg-slate-200 dark:bg-slate-800 font-bold">Tmavá</button>
+                                <button type="button" onclick="setBasemap('sat')" id="bm-sat" class="px-2.5 py-1 rounded-lg bg-slate-200 dark:bg-slate-800 font-bold">Satelit</button>
+                                <a id="nav-waze" href="#" target="_blank" rel="noopener" class="px-2.5 py-1 rounded-lg bg-sky-500 text-white font-bold">Waze</a>
+                                <a id="nav-mapycz" href="#" target="_blank" rel="noopener" class="px-2.5 py-1 rounded-lg bg-ascr-red text-white font-bold">Mapy.cz</a>
+                                <a id="nav-gmaps" href="#" target="_blank" rel="noopener" class="px-2.5 py-1 rounded-lg bg-slate-700 text-white font-bold">Google</a>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="flex-1 relative min-h-[380px]"><div id="main-map" class="offline-grid"></div></div>
+                </section>
+
+                <section id="tab-hospitals" class="hidden p-3 sm:p-5 max-w-5xl mx-auto space-y-4">
+                    <input id="hosp-search" oninput="renderHospitals()" placeholder="Hledat nemocnici nebo oddělení…" class="w-full h-11 px-4 rounded-xl bg-white dark:bg-ascr-darkcard border border-slate-300 dark:border-slate-700 text-sm">
+                    <div id="hospitals-grid" class="grid grid-cols-1 md:grid-cols-2 gap-3"></div>
+                </section>
+
+                <section id="tab-stazka" class="hidden p-3 sm:p-5 max-w-6xl mx-auto space-y-4"></section>
+
+                <section id="tab-contacts" class="hidden p-3 sm:p-5 max-w-5xl mx-auto space-y-4"></section>
+
+                <section id="tab-chat" class="hidden p-3 sm:p-5 max-w-3xl mx-auto">
+                    <div class="bg-white dark:bg-ascr-darkcard rounded-2xl border border-slate-200 dark:border-slate-800 flex flex-col h-[calc(100vh-190px)] min-h-[380px]">
+                        <div class="px-4 py-3 border-b border-slate-200 dark:border-slate-800 font-extrabold text-sm">Dispečerský chat</div>
+                        <div id="crew-chat-log" class="flex-1 p-4 overflow-y-auto space-y-2.5"></div>
+                        <form onsubmit="sendCrewChat(event)" class="p-3 border-t border-slate-200 dark:border-slate-800 flex gap-2">
+                            <input id="crew-chat-input" placeholder="Napsat zprávu…" class="flex-1 h-11 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-sm">
+                            <button type="submit" class="h-11 px-5 rounded-xl bg-ascr-red text-white font-extrabold text-sm">Odeslat</button>
+                        </form>
+                    </div>
+                </section>
+
+                <section id="tab-settings" class="hidden p-3 sm:p-5 max-w-4xl mx-auto space-y-4"></section>
+            </main>
+
+            <!-- Bottom mobile navigation -->
+            <nav class="md:hidden fixed bottom-0 inset-x-0 bg-white dark:bg-ascr-darkcard border-t border-slate-200 dark:border-slate-800 flex items-center justify-around px-1 py-1.5 z-40">
+                <button type="button" onclick="switchTab('active')" data-tab="active" class="mob-tab flex-1 py-1 rounded-xl flex flex-col items-center gap-0.5 text-[10px] font-bold"><span>🚑</span><span>Jízda</span></button>
+                <button type="button" onclick="switchTab('queue')" data-tab="queue" class="mob-tab flex-1 py-1 rounded-xl flex flex-col items-center gap-0.5 text-[10px] font-bold"><span>📋</span><span>Přehled</span></button>
+                <button type="button" onclick="switchTab('map')" data-tab="map" class="mob-tab flex-1 py-1 rounded-xl flex flex-col items-center gap-0.5 text-[10px] font-bold"><span>🗺️</span><span>Mapa</span></button>
+                <button type="button" onclick="switchTab('hospitals')" data-tab="hospitals" class="mob-tab flex-1 py-1 rounded-xl flex flex-col items-center gap-0.5 text-[10px] font-bold"><span>🏥</span><span>Nemocnice</span></button>
+                <button type="button" onclick="switchTab('contacts')" data-tab="contacts" class="mob-tab flex-1 py-1 rounded-xl flex flex-col items-center gap-0.5 text-[10px] font-bold"><span>📞</span><span>Kontakty</span></button>
+                <button type="button" onclick="switchTab('stazka')" data-tab="stazka" class="mob-tab flex-1 py-1 rounded-xl flex flex-col items-center gap-0.5 text-[10px] font-bold"><span>📄</span><span>Kniha</span></button>
+                <button type="button" onclick="switchTab('settings')" data-tab="settings" class="mob-tab flex-1 py-1 rounded-xl flex flex-col items-center gap-0.5 text-[10px] font-bold"><span>⚙️</span><span>Účet</span></button>
+            </nav>
+        </div>
+
+        <!-- =============================================================
+             VIEW B: DISPATCH PORTAL (#view-dispatch)
+        ============================================================== -->
+        <div id="view-dispatch" class="hidden flex-1 min-h-0 overflow-y-auto bg-slate-950 text-slate-100 p-3 sm:p-5">
+            <div class="max-w-7xl mx-auto space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                        <h2 class="text-xl font-black">🖥️ Dispečerský portál ASČR Praha-západ</h2>
+                        <p id="dp-whoami" class="text-xs text-ascr-yellow font-bold"></p>
+                    </div>
+                    <div class="flex flex-wrap gap-2">
+                        <button type="button" onclick="openContactsModal()" class="h-10 px-3.5 rounded-xl bg-sky-600 text-white text-xs font-extrabold">📞 Kontakty</button>
+                        <button type="button" onclick="openStazkaPrint('ALL')" class="h-10 px-3.5 rounded-xl bg-ascr-red text-white text-xs font-extrabold">🖨️ Tisknout stazku A4</button>
+                        <button type="button" onclick="exportCSV()" class="h-10 px-3.5 rounded-xl bg-emerald-600 text-white text-xs font-extrabold">📊 CSV Export</button>
+                    </div>
+                </div>
+
+                <!-- Fleet cards -->
+                <div id="dp-fleet-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3"></div>
+
+                <!-- Live Fleet Map (OpenStreetMap without API key) -->
+                <div class="bg-slate-900 rounded-2xl border border-slate-800 overflow-hidden shadow-lg">
+                    <div class="px-4 py-2.5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <h3 class="font-extrabold text-sm text-ascr-yellow">🗺️ Živá mapa polohy posádek (OpenStreetMap)</h3>
+                            <p class="text-[11px] text-slate-400">Poloha se aktualizuje automaticky z GPS terminálů posádek</p>
+                        </div>
+                        <button type="button" onclick="fitDispatchMapToFleet()" class="h-8 px-3 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[11px] font-bold">Zobrazit všechny vozy</button>
+                    </div>
+                    <div class="h-80 sm:h-96 relative">
+                        <div id="dispatch-map" class="offline-grid"></div>
+                    </div>
+                </div>
+
+                <!-- Create & assign new job to a crew -->
+                <div class="bg-slate-900 rounded-2xl border border-ascr-yellow/40 p-4 space-y-3">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h3 class="font-extrabold text-sm text-ascr-yellow">➕ Vytvořit a přiřadit událost / jízdu posádce</h3>
+                        <span class="text-[11px] text-slate-400">Automaticky se propíše na terminál vybraného vozu</span>
+                    </div>
+                    <form onsubmit="dispatchCreateJob(event)" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+                        <div>
+                            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Přiřadit posádce</label>
+                            <select id="dp-assign-car" onchange="syncDispatchOriginWithCrew()" class="w-full h-10 px-2 rounded-xl bg-slate-800 border border-ascr-yellow/60 font-extrabold text-ascr-yellow"></select>
+                        </div>
+                        <div>
+                            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Název / označení události</label>
+                            <input id="dp-job-title" required placeholder="např. Dialýza – ranní svoz" class="w-full h-10 px-3 rounded-xl bg-slate-800 border border-slate-700 font-bold">
+                        </div>
+                        <div>
+                            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Odkud (místo vyzvednutí)</label>
+                            <input id="dp-job-from" required placeholder="Stanoviště nebo adresa" class="w-full h-10 px-3 rounded-xl bg-slate-800 border border-slate-700">
+                        </div>
+                        <div>
+                            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Priorita</label>
+                            <select id="dp-job-prio" class="w-full h-10 px-2 rounded-xl bg-slate-800 border border-slate-700">
+                                <option value="standard">Standardní</option>
+                                <option value="dialyza">Dialýza na čas</option>
+                                <option value="urgent">Urgentní</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Typ cíle</label>
+                            <select id="dp-job-dest-type" onchange="toggleDispatchDestType()" class="w-full h-10 px-2 rounded-xl bg-slate-800 border border-slate-700 font-bold">
+                                <option value="hosp">🏥 Nemocnice</option>
+                                <option value="custom">🏠 Vlastní adresa (např. domů)</option>
+                            </select>
+                        </div>
+                        <div id="dp-dest-hosp-wrap" class="sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div>
+                                <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Nemocnice</label>
+                                <select id="dp-job-hosp" onchange="updateDispatchDeptOptions()" class="w-full h-10 px-2 rounded-xl bg-slate-800 border border-slate-700"></select>
+                            </div>
+                            <div>
+                                <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Oddělení</label>
+                                <select id="dp-job-dept" class="w-full h-10 px-2 rounded-xl bg-slate-800 border border-slate-700"></select>
+                            </div>
+                        </div>
+                        <div id="dp-dest-custom-wrap" class="hidden sm:col-span-2">
+                            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Vlastní cílová adresa</label>
+                            <input id="dp-job-custom-addr" placeholder="Ulice, číslo, město" class="w-full h-10 px-3 rounded-xl bg-slate-800 border border-ascr-red/60">
+                        </div>
+                        <div>
+                            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Typ transportu</label>
+                            <select id="dp-job-transport" class="w-full h-10 px-2 rounded-xl bg-slate-800 border border-slate-700">
+                                <option value="vsedě">Vsedě</option>
+                                <option value="vleže">Vleže</option>
+                                <option value="křeslo">Křeslo</option>
+                                <option value="nosítka">Nosítka</option>
+                            </select>
+                        </div>
+                        <input id="dp-job-pkzt" placeholder="Číslo PKZT / kód" class="h-10 px-3 rounded-xl bg-slate-800 border border-slate-700 font-mono">
+                        <input id="dp-job-zp" placeholder="ZP (např. 111)" class="h-10 px-3 rounded-xl bg-slate-800 border border-slate-700 font-mono">
+                        <input id="dp-job-note" placeholder="Poznámka pro posádku" class="h-10 px-3 rounded-xl bg-slate-800 border border-slate-700">
+                        <button type="submit" class="h-10 rounded-xl bg-ascr-red hover:bg-red-700 text-white font-black text-xs sm:text-sm shadow">Vytvořit a odeslat posádce</button>
+                    </form>
+                </div>
+
+                <!-- Rides list, filtering & reassignment -->
+                <div class="bg-slate-900 rounded-2xl border border-slate-800 p-4 space-y-3">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h3 class="font-extrabold text-sm text-ascr-yellow">Jízdy, protokoly, přeřazení &amp; žádanky o převoz</h3>
+                        <div class="flex flex-wrap items-center gap-2 text-xs">
+                            <select id="dp-filter-car" onchange="renderDispatch()" class="h-9 px-2.5 rounded-xl bg-slate-800 border border-slate-700 font-bold"></select>
+                            <button type="button" onclick="openStazkaPrint(document.getElementById('dp-filter-car').value)" class="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 font-extrabold">🖨️ Stazka vybrané posádky</button>
+                        </div>
+                    </div>
+                    <div id="dp-jobs-list" class="space-y-2.5 text-xs"></div>
+                </div>
+
+                <!-- Chat, Account change & Backups -->
+                <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                    <div class="bg-slate-900 rounded-2xl border border-slate-800 flex flex-col h-72">
+                        <div class="px-4 py-2 border-b border-slate-800 text-xs font-extrabold">Dispečerský chat</div>
+                        <div id="dp-chat-log" class="flex-1 p-3 overflow-y-auto space-y-2 text-xs"></div>
+                        <form onsubmit="sendDispatchChat(event)" class="p-2 border-t border-slate-800 flex gap-2">
+                            <input id="dp-chat-input" placeholder="Zpráva posádce…" class="flex-1 h-9 px-3 rounded-lg bg-slate-800 border border-slate-700 text-xs">
+                            <button type="submit" class="h-9 px-3 rounded-lg bg-ascr-yellow text-slate-950 font-extrabold text-xs">Odeslat</button>
+                        </form>
+                    </div>
+                    <div class="bg-slate-900 rounded-2xl border border-slate-800 p-4 space-y-2.5">
+                        <h3 class="font-extrabold text-sm">Změna mého účtu (dispečink)</h3>
+                        <form onsubmit="changeMyCredentials(event, 'dp')" class="space-y-2 text-xs">
+                            <input id="dp-new-user" required placeholder="Nové uživatelské jméno" class="w-full h-10 px-3 rounded-xl bg-slate-800 border border-slate-700">
+                            <input id="dp-new-pass" type="password" required placeholder="Nové heslo" class="w-full h-10 px-3 rounded-xl bg-slate-800 border border-slate-700">
+                            <button type="submit" class="w-full h-10 rounded-xl bg-ascr-red font-extrabold">Uložit nové údaje</button>
+                        </form>
+                    </div>
+                    <div class="bg-slate-900 rounded-2xl border border-slate-800 p-4 space-y-2.5">
+                        <div class="flex items-center justify-between">
+                            <h3 class="font-extrabold text-sm">Denní zálohy systému</h3>
+                            <button type="button" onclick="createDailyBackup(true);renderDispatch()" class="px-2.5 py-1 rounded-lg bg-blue-600 text-[11px] font-bold">Zálohovat</button>
+                        </div>
+                        <div id="dp-backups-list" class="space-y-1.5 text-xs max-h-48 overflow-y-auto"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- =============================================================
+             VIEW C: ADMIN PANEL (#view-admin)
+        ============================================================== -->
+        <div id="view-admin" class="hidden flex-1 min-h-0 overflow-y-auto bg-slate-950 text-slate-100 p-3 sm:p-5">
+            <div class="max-w-6xl mx-auto space-y-5">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                        <h2 class="text-2xl font-black text-ascr-yellow">👑 Administrace účtů &amp; přístupů</h2>
+                        <p class="text-xs text-slate-400">Vytváření nových účtů, změna uživatelských jmen, hesel a přiřazení vozidel.</p>
+                    </div>
+                    <div class="flex gap-2">
+                        <button type="button" onclick="adminSwitchView('dispatch')" class="h-10 px-4 rounded-xl bg-blue-600 text-white text-xs font-extrabold">Otevřít Dispečink →</button>
+                        <button type="button" onclick="adminSwitchView('crew')" class="h-10 px-4 rounded-xl bg-ascr-red text-white text-xs font-extrabold">Otevřít Posádku →</button>
+                    </div>
+                </div>
+
+                <!-- Create account -->
+                <div class="bg-slate-900 rounded-2xl border border-amber-500/40 p-4 sm:p-5 space-y-3">
+                    <h3 class="font-extrabold text-sm text-ascr-yellow">➕ Vytvořit nový uživatelský účet</h3>
+                    <form onsubmit="adminCreateAccount(event)" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                        <div>
+                            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Role / oprávnění</label>
+                            <select id="adm-role" onchange="toggleAdminRoleFields()" class="w-full h-10 px-2 rounded-xl bg-slate-800 border border-slate-700 font-bold">
+                                <option value="crew">🚑 Posádka (vůz)</option>
+                                <option value="dispatch">🖥️ Dispečink</option>
+                                <option value="both">🚑 + 🖥️ Posádka i Dispečink</option>
+                                <option value="admin">👑 Administrátor</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Uživatelské jméno</label>
+                            <input id="adm-user" required placeholder="např. petr" class="w-full h-10 px-3 rounded-xl bg-slate-800 border border-slate-700 font-bold">
+                        </div>
+                        <div>
+                            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Heslo</label>
+                            <input id="adm-pass" required placeholder="např. tajne123" class="w-full h-10 px-3 rounded-xl bg-slate-800 border border-slate-700 font-bold">
+                        </div>
+                        <div>
+                            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Zobrazované jméno / sanitář</label>
+                            <input id="adm-name" required placeholder="např. Petr Nový" class="w-full h-10 px-3 rounded-xl bg-slate-800 border border-slate-700">
+                        </div>
+                        <div id="adm-car-wrap">
+                            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Vozidlo (RZ / číslo)</label>
+                            <input id="adm-car" value="KEZ 328" placeholder="např. KEZ 332" class="w-full h-10 px-3 rounded-xl bg-slate-800 border border-slate-700 font-mono font-bold">
+                        </div>
+                        <div id="adm-base-wrap">
+                            <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Stanoviště</label>
+                            <input id="adm-base" value="Zbraslav, ul. U Včely, Praha 5" class="w-full h-10 px-3 rounded-xl bg-slate-800 border border-slate-700">
+                        </div>
+                        <button type="submit" class="sm:col-span-2 lg:col-span-3 h-11 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm">Vytvořit účet</button>
+                    </form>
+                </div>
+
+                <!-- Accounts list -->
+                <div class="bg-slate-900 rounded-2xl border border-slate-800 p-4 space-y-3">
+                    <h3 class="font-extrabold text-sm">Existující účty v systému</h3>
+                    <div id="admin-accounts-list" class="space-y-2 text-xs"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- =================================================================
+         MODALS
+    ================================================================== -->
+    <div id="modal-status-hold" class="hidden fixed inset-0 bg-black/75 backdrop-blur-sm z-[110] flex items-center justify-center p-3">
+        <div class="bg-white dark:bg-ascr-darkcard rounded-2xl border border-slate-200 dark:border-slate-700 max-w-sm w-full p-5 space-y-3 shadow-2xl">
+            <div class="flex items-center justify-between">
+                <h3 class="font-extrabold text-base">Změnit status vozu (podržte 1,5 s)</h3>
+                <button type="button" onclick="document.getElementById('modal-status-hold').classList.add('hidden')" class="font-black text-lg">✕</button>
+            </div>
+            <div id="status-hold-grid" class="grid grid-cols-1 gap-2"></div>
+        </div>
+    </div>
+
+    <div id="modal-odo" class="hidden fixed inset-0 bg-black/80 backdrop-blur-sm z-[120] flex items-center justify-center p-3">
+        <div class="bg-white dark:bg-ascr-darkcard rounded-2xl border-2 border-ascr-red max-w-sm w-full overflow-hidden shadow-2xl">
+            <div class="bg-ascr-red text-white px-5 py-3.5">
+                <h3 class="font-black text-base">🚗 Zadejte stav kilometrů (tachometr)</h3>
+                <p id="mo-step-lbl" class="text-xs text-ascr-yellow font-bold mt-0.5">Příjezd na místo</p>
+            </div>
+            <form onsubmit="confirmOdoModal(event)" class="p-5 space-y-3.5">
+                <div class="p-3 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs flex justify-between">
+                    <span class="text-slate-500 font-bold">Poslední známý stav:</span>
+                    <span id="mo-last-odo" class="font-mono font-black">— km</span>
+                </div>
+                <input id="mo-input" type="number" inputmode="numeric" min="0" step="1" required placeholder="např. 124592" class="w-full h-14 px-4 rounded-xl bg-slate-50 dark:bg-slate-900 border-2 border-slate-300 dark:border-slate-600 font-mono font-black text-xl outline-none focus:ring-2 focus:ring-ascr-red">
+                <p id="mo-err" class="hidden text-xs font-bold text-ascr-red"></p>
+                <button type="submit" class="w-full py-3 rounded-2xl bg-ascr-red text-white font-black text-base">Potvrdit km &amp; uložit status</button>
+            </form>
+        </div>
+    </div>
+
+    <div id="modal-new-job" class="hidden fixed inset-0 bg-black/75 backdrop-blur-sm z-[110] flex items-center justify-center p-3">
+        <div class="bg-white dark:bg-ascr-darkcard rounded-2xl border border-slate-200 dark:border-slate-700 max-w-2xl w-full max-h-[92vh] overflow-y-auto shadow-2xl">
+            <div class="bg-slate-950 text-white px-5 py-3.5 flex items-center justify-between sticky top-0 z-10">
+                <h3 class="font-extrabold">Nová jízda (více pacientů / stanic)</h3>
+                <button type="button" onclick="document.getElementById('modal-new-job').classList.add('hidden')" class="font-black text-lg">✕</button>
+            </div>
+            <form onsubmit="createNewJob(event)" class="p-5 space-y-3 text-sm">
+                <input id="nj-title" required placeholder="Označení jízdy (např. Ranní dialýza + překlad)" class="w-full h-11 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent font-bold">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <select id="nj-prio" class="h-11 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800">
+                        <option value="standard">Standardní</option>
+                        <option value="dialyza">Dialýza na čas</option>
+                        <option value="urgent">Urgentní</option>
+                    </select>
+                    <button type="button" onclick="fillFromCurrentGPS()" class="h-11 px-3 rounded-xl bg-emerald-600 text-white text-xs font-extrabold">📍 Z aktuální polohy (GPS)</button>
+                </div>
+                <div class="space-y-2.5 pt-1">
+                    <div class="flex items-center justify-between">
+                        <span class="text-xs font-extrabold uppercase text-slate-500">Pacienti / zastávky</span>
+                        <button type="button" onclick="addDraftPatientRow()" class="px-3 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-extrabold">+ Přidat dalšího pacienta</button>
+                    </div>
+                    <div id="nj-patients-wrap" class="space-y-3"></div>
+                </div>
+                <button type="submit" class="w-full h-12 rounded-xl bg-ascr-red hover:bg-red-700 text-white font-extrabold">Uložit jízdu</button>
+            </form>
+        </div>
+    </div>
+
+    <div id="modal-req-view" class="hidden fixed inset-0 bg-black/85 backdrop-blur-sm z-[130] flex items-center justify-center p-3">
+        <div class="bg-white dark:bg-ascr-darkcard rounded-2xl max-w-2xl w-full max-h-[92vh] overflow-y-auto p-4 space-y-3">
+            <div class="flex items-center justify-between">
+                <h3 class="font-extrabold text-sm" id="mrv-title">Žádanka o převoz</h3>
+                <div class="flex items-center gap-2">
+                    <a id="mrv-dl" download="zadanka.jpg" class="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-extrabold">Stáhnout</a>
+                    <button type="button" onclick="document.getElementById('modal-req-view').classList.add('hidden')" class="font-black text-lg">✕</button>
+                </div>
+            </div>
+            <div id="mrv-body" class="flex justify-center"></div>
+        </div>
+    </div>
+
+    <div id="modal-contacts" class="hidden fixed inset-0 bg-black/80 backdrop-blur-sm z-[135] flex items-center justify-center p-3">
+        <div class="bg-white dark:bg-ascr-darkcard rounded-2xl border border-slate-200 dark:border-slate-700 max-w-4xl w-full max-h-[92vh] overflow-y-auto p-4 sm:p-5 space-y-4 shadow-2xl">
+            <div class="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3 sticky top-0 bg-white dark:bg-ascr-darkcard z-10">
+                <div>
+                    <h3 class="font-extrabold text-base sm:text-lg">📞 Důležité pracovní kontakty ZS ASČR PZ</h3>
+                    <p class="text-[11px] text-slate-500">Rychlá volba, SMS, e-mail a kopírování čísel</p>
+                </div>
+                <button type="button" onclick="document.getElementById('modal-contacts').classList.add('hidden')" class="w-9 h-9 rounded-xl bg-slate-100 dark:bg-slate-800 font-black text-lg">✕</button>
+            </div>
+            <div id="modal-contacts-body" class="space-y-4"></div>
+        </div>
+    </div>
+
+    <div id="toast" class="fixed bottom-24 md:bottom-6 left-1/2 -translate-x-1/2 z-[140] pointer-events-none"></div>
+    <div id="print-only-sheet"></div>
+
+    <!-- =================================================================
+         ONE CLEAN, SYNTACTICALLY VALID JAVASCRIPT BLOCK
+    ================================================================== -->
+    <script>
+        /* Global error handlers */
+        function showJsError(msg) {
+            try {
+                var bar = document.getElementById('js-error-bar');
+                var txt = document.getElementById('js-error-text');
+                if (bar && txt) {
+                    txt.textContent = 'Chyba: ' + msg;
+                    bar.classList.remove('hidden');
+                }
+            } catch (e) {}
+        }
+        window.onerror = function (m, s, l) { showJsError(m + ' (řádek ' + l + ')'); return false; };
+        window.onunhandledrejection = function (ev) {
+            showJsError((ev && ev.reason && ev.reason.message) || String((ev && ev.reason) || 'Chyba'));
+        };
+
+        var STORAGE_KEY = 'ascr_mdt_prod_v9';
+        var BACKUP_PREFIX = 'ascr_backup_v9_';
+        var BC_NAME = 'ascr_mdt_bc_v9';
+
+        var DEFAULT_ACCOUNTS = [
+            { id: 'kez328', role: 'crew', allowCrew: true, allowDispatch: false, user: 'filip', pass: 'kez328', name: 'Filip', car: 'KEZ 328', medic: 'Filip', driver: 'Filip', baseAddr: 'Zbraslav, ul. U Včely, Praha 5' },
+            { id: 'kez329', role: 'crew', allowCrew: true, allowDispatch: false, user: 'posadka329', pass: 'kez329', name: 'Novák', car: 'KEZ 329', medic: 'Novák', driver: 'Novák', baseAddr: 'Zbraslav, ul. U Včely, Praha 5' },
+            { id: 'kez330', role: 'crew', allowCrew: true, allowDispatch: false, user: 'posadka330', pass: 'kez330', name: 'Dvořák', car: 'KEZ 330', medic: 'Dvořák', driver: 'Dvořák', baseAddr: 'Řevnice' },
+            { id: 'kez331', role: 'crew', allowCrew: true, allowDispatch: false, user: 'posadka331', pass: 'kez331', name: 'Svoboda', car: 'KEZ 331', medic: 'Svoboda', driver: 'Svoboda', baseAddr: 'Mníšek pod Brdy' },
+            { id: 'michal', role: 'both', allowCrew: true, allowDispatch: true, user: 'michal', pass: '1234', name: 'Michal', car: 'KEZ 328', medic: 'Michal', driver: 'Michal', baseAddr: 'Zbraslav, ul. U Včely, Praha 5' },
+            { id: 'd1', role: 'dispatch', allowCrew: false, allowDispatch: true, user: 'disp1', pass: 'disp111', name: 'Dispečer – Hlavní směna', car: 'DISPEČINK', medic: 'Dispečer 1', driver: '', baseAddr: 'Zbraslav' },
+            { id: 'd2', role: 'dispatch', allowCrew: false, allowDispatch: true, user: 'disp2', pass: 'disp222', name: 'Dispečer – Zástupce', car: 'DISPEČINK', medic: 'Dispečer 2', driver: '', baseAddr: 'Zbraslav' },
+            { id: 'd3', role: 'dispatch', allowCrew: false, allowDispatch: true, user: 'disp3', pass: 'disp333', name: 'Vedoucí dispečinku', car: 'DISPEČINK', medic: 'Vedoucí disp.', driver: '', baseAddr: 'Zbraslav' },
+            { id: 'admin', role: 'admin', allowCrew: true, allowDispatch: true, user: 'admin', pass: 'admin1234', name: 'Hlavní administrátor', car: 'KEZ 328', medic: 'Admin', driver: 'Admin', baseAddr: 'Zbraslav, ul. U Včely, Praha 5' }
+        ];
+
+        var HOSPITALS_SEED = [
+            { id: 'motol', name: 'FN Motol', addr: 'V Úvalu 84, Praha 5', lat: 50.0726, lng: 14.3422, depts: ['Dialýza', 'Urgentní příjem', 'Kardiologie', 'Neurologie', 'Interna', 'Chirurgie'] },
+            { id: 'vfn-hlavni', name: 'VFN – Hlavní areál', addr: 'U Nemocnice 2, Praha 2', lat: 50.0736, lng: 14.4209, depts: ['Interna', 'Nefrologie', 'Neurologie', 'Chirurgie', 'Kardiologie'] },
+            { id: 'vfn-apolinar', name: 'VFN – U Apolináře', addr: 'Apolinářská 18, Praha 2', lat: 50.0715, lng: 14.4237, depts: ['Porodnice', 'Gynekologie', 'Neonatologie'] },
+            { id: 'vfn-kn', name: 'VFN – Poliklinika Karlovo nám.', addr: 'Karlovo nám. 32, Praha 2', lat: 50.0757, lng: 14.4193, depts: ['Dialýza', 'Kardiologie', 'Interna', 'RTG/CT'] },
+            { id: 'bulovka', name: 'FN Bulovka', addr: 'Budínova 2, Praha 8', lat: 50.1157, lng: 14.4638, depts: ['Urgentní příjem', 'Infekční', 'Ortopedie', 'Chirurgie', 'LDN'] },
+            { id: 'fnkv', name: 'FN Královské Vinohrady', addr: 'Šrobárova 50, Praha 10', lat: 50.0756, lng: 14.4774, depts: ['Urgentní příjem', 'Kardiocentrum', 'Popáleniny', 'Chirurgie', 'Neurologie'] },
+            { id: 'uvn', name: 'ÚVN Střešovice', addr: 'U Vojenské nemocnice 1, Praha 6', lat: 50.0897, lng: 14.3612, depts: ['Urgentní příjem', 'Neurochirurgie', 'Interna', 'Chirurgie', 'LDN'] },
+            { id: 'ftn', name: 'FTN Thomayerova (Krč)', addr: 'Vídeňská 800, Praha 4', lat: 50.0297, lng: 14.4557, depts: ['Urgentní příjem', 'Neurologie', 'Pneumologie', 'Interna', 'LDN'] },
+            { id: 'homolka', name: 'Nemocnice Na Homolce', addr: 'Roentgenova 2, Praha 5', lat: 50.0731, lng: 14.3554, depts: ['Kardiocentrum', 'Neurocentrum', 'Cévní chirurgie', 'RTG/MRI'] },
+            { id: 'ikem', name: 'IKEM', addr: 'Vídeňská 9, Praha 4', lat: 50.0218, lng: 14.4601, depts: ['Kardiocentrum', 'Transplantace', 'Nefrologie', 'Diabetologie'] },
+            { id: 'frantisek', name: 'Nemocnice Na Františku', addr: 'Na Františku 8, Praha 1', lat: 50.0920, lng: 14.4216, depts: ['Chirurgie', 'Interna', 'Ortopedie', 'LDN'] },
+            { id: 'boromejky', name: 'Nemocnice Pod Petřínem', addr: 'Vlašská 36, Praha 1', lat: 50.0872, lng: 14.3962, depts: ['Interna', 'Chirurgie', 'LDN', 'Rehabilitace'] },
+            { id: 'slupi', name: 'Nemocnice Na Slupi', addr: 'Na Slupi 6, Praha 2', lat: 50.0684, lng: 14.4217, depts: ['LDN', 'Rehabilitace', 'Geriatrie'] },
+            { id: 'malvazinky', name: 'Klinika Malvazinky', addr: 'U Malvazinky 5, Praha 5', lat: 50.0612, lng: 14.3886, depts: ['Rehabilitace', 'Ortopedie', 'Interna'] },
+            { id: 'upmd', name: 'ÚPMD Podolí', addr: 'Podolské nábřeží 36, Praha 4', lat: 50.0568, lng: 14.4167, depts: ['Porodnice', 'Neonatologie', 'Gynekologie'] },
+            { id: 'uhkt', name: 'ÚHKT', addr: 'U Nemocnice 1, Praha 2', lat: 50.0728, lng: 14.4212, depts: ['Hematologie', 'Hemato-onkologie'] },
+            { id: 'revma', name: 'Revmatologický ústav', addr: 'Na Slupi 4, Praha 2', lat: 50.0680, lng: 14.4222, depts: ['Revmatologie', 'Rehabilitace'] },
+            { id: 'bohnice', name: 'PN Bohnice', addr: 'Ústavní 91, Praha 8', lat: 50.1328, lng: 14.4201, depts: ['Psychiatrie', 'Gerontopsychiatrie', 'Adiktologie'] },
+            { id: 'ples', name: 'Nemocnice Na Pleši', addr: 'Nová Ves pod Pleší', lat: 49.8260, lng: 14.2740, depts: ['Onkologie', 'Rehabilitace', 'Paliativní péče'] },
+            { id: 'beroun', name: 'Nemocnice Beroun', addr: 'Beroun', lat: 49.9617, lng: 14.0642, depts: ['Interna', 'Chirurgie', 'Rehabilitace'] },
+            { id: 'kladno', name: 'Oblastní nemocnice Kladno', addr: 'Kladno', lat: 50.1419, lng: 14.0933, depts: ['Urgentní příjem', 'Interna', 'Chirurgie'] }
+        ];
+
+        var STEP_META = [
+            { key: 's1', label: 'Přijato', vStatus: 'Volní / U Včely' },
+            { key: 's2', label: 'Odjezd na místo', vStatus: 'Výjezd' },
+            { key: 's3', label: 'Příjezd na místo', vStatus: 'Na místě' },
+            { key: 's4', label: 'Odjezd k cíli', vStatus: 'Transport' },
+            { key: 's5', label: 'Příjezd do nemocnice/domů', vStatus: 'Předání' },
+            { key: 's6', label: 'Předání', vStatus: 'Předání' },
+            { key: 's7', label: 'Návrat na stanoviště', vStatus: 'Volní / U Včely' }
+        ];
+
+        var STATUS_LIST = ['Volní / U Včely', 'Výjezd', 'Na místě', 'Transport', 'Předání', 'Pauza / PHM', 'Mimo provoz'];
+
+        var WORK_CONTACTS = [
+            {
+                title: 'Dispečink Zbraslav – čísla pro veřejnost',
+                sub: 'objednávky transportů, pochvaly, stížnosti',
+                phones: [
+                    { label: '14 444', num: '14444' },
+                    { label: '14 333', num: '14333' },
+                    { label: '257 923 003', num: '257923003' },
+                    { label: '603 853 920', num: '603853920' }
+                ],
+                email: 'dispecink@samaritani.cz',
+                speed: ''
+            },
+            {
+                title: 'Dispečink Zbraslav – čísla pro posádky',
+                sub: 'hlášení, konzultace s lékařem, dopr. nehoda',
+                phones: [
+                    { label: '733 625 129', num: '733625129' },
+                    { label: '733 625 130', num: '733625130' },
+                    { label: '733 625 131', num: '733625131' }
+                ],
+                email: '',
+                speed: ''
+            },
+            {
+                title: 'SMS brána',
+                sub: 'odeslání SMS zprávy nebo volání',
+                phones: [
+                    { label: '733 625 139', num: '733625139', sms: true }
+                ],
+                email: '',
+                speed: 'Rychlá volba ze sl. mobilů: 3000 nebo 3001'
+            },
+            {
+                title: 'Supervizor, konzultace',
+                sub: '',
+                phones: [
+                    { label: '734 390 939', num: '734390939' }
+                ],
+                email: '',
+                speed: 'Rychlá volba ze služebních mobilů: 2525'
+            },
+            {
+                title: 'Zdravotnické přístroje, SZM, fasování',
+                sub: '',
+                phones: [
+                    { label: '604 570 934', num: '604570934' }
+                ],
+                email: 'sklad@ascr.cz',
+                speed: ''
+            },
+            {
+                title: 'Dopravní odd.',
+                sub: '',
+                phones: [
+                    { label: '734 791 489', num: '734791489' }
+                ],
+                email: '',
+                speed: 'Rychlá volba ze služebních mobilů: 3030'
+            },
+            {
+                title: 'Pracovní úrazy',
+                sub: '',
+                phones: [
+                    { label: '739 387 105', num: '739387105' }
+                ],
+                email: 'bozp@samaritani.cz',
+                speed: 'Rychlá volba ze služebních mobilů: 3800'
+            },
+            {
+                title: 'Spojová technika a IT',
+                sub: '',
+                phones: [
+                    { label: '739 387 105', num: '739387105' }
+                ],
+                email: 'dohled@samaritani.cz',
+                speed: 'Rychlá volba ze služebních mobilů: 3800'
+            }
+        ];
+
+        var selectedLoginRole = 'crew';
+
+        var state = {
+            theme: 'dark',
+            soundOn: true,
+            vrz: false,
+            tab: 'active',
+            session: null,
+            accounts: JSON.parse(JSON.stringify(DEFAULT_ACCOUNTS)),
+            fleetStatus: { kez328: 'Volní / U Včely', kez329: 'Volní / U Včely', kez330: 'Volní / U Včely', kez331: 'Volní / U Včely' },
+            lastOdo: { kez328: '124580', kez329: '98210', kez330: '154300', kez331: '87650' },
+            crewLocations: {},
+            activeJobId: 'DEMO-1',
+            stazka: {
+                icz: '45123456',
+                cislo: 'SA 2049041',
+                povolenoOd: new Date().toLocaleDateString('cs-CZ'),
+                povolenoDo: new Date().toLocaleDateString('cs-CZ'),
+                rozpis: 'Denní směna',
+                dne: new Date().toLocaleDateString('cs-CZ'),
+                druhTyp: 'Sanitní vozidlo DRNR',
+                stanoviste: 'Zbraslav, ul. U Včely, Praha 5',
+                ridic1: 'Filip',
+                ridic2: '',
+                palivo: 'Nafta',
+                karta: '',
+                litru: '',
+                kc: '',
+                zaloha: '',
+                vyuctovani: '',
+                preplatek: '',
+                doplatek: '',
+                prevodKm: '',
+                schvaluje: 'Vedoucí dopravy ASČR'
+            },
+            jobs: [
+                {
+                    id: 'DEMO-1',
+                    carId: 'kez328',
+                    assignedCar: 'KEZ 328',
+                    status: 'active',
+                    priority: 'dialyza',
+                    title: 'Dialýza → FN Motol',
+                    step: 1,
+                    times: { s1: '06:05:10', s2: '', s3: '', s4: '', s5: '', s6: '', s7: '' },
+                    odometer: { s2: '', s3: '', s4: '', s5: '', s7: '' },
+                    sig: null,
+                    patients: [
+                        { id: 'p1', from: 'Zbraslav, U Včely', destType: 'hosp', hospId: 'motol', destName: 'FN Motol – Dialýza', pkzt: 'P-1001', zp: '111', kodDopravy: 'DRNR', note: 'Vsedě', reqData: null, reqName: '' }
+                    ]
+                }
+            ],
+            chat: [
+                { from: 'dispatch', time: '06:00', text: 'Dobré ráno posádky ASČR Praha-západ. Změna statusu vyžaduje podržení 1,5 sekundy.' }
+            ]
+        };
+
+        /* BroadcastChannel for live multi-tab sync */
+        var bc = null;
+        try {
+            bc = new BroadcastChannel(BC_NAME);
+            bc.onmessage = function (ev) {
+                if (!ev.data) return;
+                if (ev.data.type === 'SYNC' && ev.data.payload) {
+                    var keepSession = state.session;
+                    state = ev.data.payload;
+                    state.session = keepSession;
+                    refreshUI();
+                    if (dispatchMap) updateDispatchFleetMarkers();
+                } else if (ev.data.type === 'NEW_JOB' && ev.data.payload) {
+                    var ks = state.session;
+                    state = ev.data.payload;
+                    state.session = ks;
+                    refreshUI();
+                    var prof = getCurrentProfile();
+                    if (prof && state.session && state.session.activeView === 'crew' && (ev.data.carId === prof.id || ev.data.assignedCar === prof.car)) {
+                        var b = document.getElementById('incoming-order-banner');
+                        var t = document.getElementById('incoming-order-text');
+                        if (t) t.textContent = ev.data.title || 'Nová jízda';
+                        if (b) b.classList.remove('hidden');
+                        window._incomingJobId = ev.data.jobId;
+                        playStatusSound('Výjezd');
+                    }
+                }
+            };
+        } catch (e) {}
+
+        function acceptIncomingOrder() {
+            document.getElementById('incoming-order-banner').classList.add('hidden');
+            if (window._incomingJobId) {
+                state.activeJobId = window._incomingJobId;
+                switchTab('active');
+            }
+        }
+
+        /* =============================================================
+           1. LIVE CLOCKS & AUTHENTICATION
+        ============================================================== */
+        function updateClocks() {
+            var n = new Date();
+            var timeStr = n.toLocaleTimeString('cs-CZ', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+            var dateStr = n.toLocaleDateString('cs-CZ');
+            var dayRaw = n.toLocaleDateString('cs-CZ', { weekday: 'long' });
+            var dayStr = dayRaw.charAt(0).toUpperCase() + dayRaw.slice(1);
+
+            var ct = document.getElementById('clock-time');
+            var cd = document.getElementById('clock-date');
+            if (ct) ct.textContent = timeStr;
+            if (cd) cd.textContent = dateStr;
+
+            var lDate = document.getElementById('lgn-date-line');
+            var lTime = document.getElementById('lgn-time-line');
+            if (lDate) lDate.textContent = dayStr + ' • ' + dateStr;
+            if (lTime) lTime.textContent = timeStr;
+        }
+
+        function setLoginRole(role) {
+            selectedLoginRole = role;
+            var btnCrew = document.getElementById('lgn-role-crew');
+            var btnDisp = document.getElementById('lgn-role-disp');
+            if (btnCrew) {
+                btnCrew.className = role === 'crew'
+                    ? 'h-11 rounded-xl font-extrabold text-xs bg-ascr-red text-white shadow transition-all'
+                    : 'h-11 rounded-xl font-extrabold text-xs text-slate-400 hover:text-white transition-all';
+            }
+            if (btnDisp) {
+                btnDisp.className = role === 'dispatch'
+                    ? 'h-11 rounded-xl font-extrabold text-xs bg-ascr-yellow text-slate-950 shadow transition-all'
+                    : 'h-11 rounded-xl font-extrabold text-xs text-slate-400 hover:text-white transition-all';
+            }
+            var err = document.getElementById('lgn-err');
+            if (err) err.classList.add('hidden');
+        }
+
+        function handleLogin(e) {
+            e.preventDefault();
+            var u = document.getElementById('lgn-user').value.trim();
+            var p = document.getElementById('lgn-pass').value;
+            var err = document.getElementById('lgn-err');
+
+            var found = state.accounts.find(function (a) { return a.user === u && a.pass === p; });
+            if (!found) {
+                err.textContent = 'Neplatné uživatelské jméno nebo heslo.';
+                err.classList.remove('hidden');
+                return;
+            }
+            if (found.role === 'admin') {
+                err.classList.add('hidden');
+                state.session = { id: found.id, role: 'admin', activeView: 'admin' };
+                saveState(false);
+                showLoggedInView();
+                return;
+            }
+            if (selectedLoginRole === 'crew' && !found.allowCrew) {
+                err.textContent = 'Tento účet nemá oprávnění pro vstup do Posádky.';
+                err.classList.remove('hidden');
+                return;
+            }
+            if (selectedLoginRole === 'dispatch' && !found.allowDispatch) {
+                err.textContent = 'Tento účet nemá oprávnění pro vstup do Dispečinku.';
+                err.classList.remove('hidden');
+                return;
+            }
+            err.classList.add('hidden');
+            state.session = { id: found.id, role: found.role, activeView: selectedLoginRole };
+            saveState(false);
+            showLoggedInView();
+        }
+
+        function logout() {
+            stopLiveGpsTracking();
+            state.session = null;
+            saveState(false);
+            document.getElementById('app-shell').classList.add('hidden');
+            document.getElementById('view-login').classList.remove('hidden');
+            document.getElementById('lgn-user').value = '';
+            document.getElementById('lgn-pass').value = '';
+            document.getElementById('lgn-err').classList.add('hidden');
+        }
+
+        function getCurrentProfile() {
+            if (!state.session) return null;
+            return state.accounts.find(function (a) { return a.id === state.session.id; }) || null;
+        }
+
+        function getCrewAccounts() {
+            return state.accounts.filter(function (a) { return a.role === 'crew' || a.role === 'both'; });
+        }
+
+        function adminSwitchView(view) {
+            if (!state.session || state.session.role !== 'admin') return;
+            state.session.activeView = view;
+            saveState(false);
+            showLoggedInView();
+        }
+
+        function changeMyCredentials(e, src) {
+            e.preventDefault();
+            var prof = getCurrentProfile();
+            if (!prof) return;
+            var nu = document.getElementById(src === 'dp' ? 'dp-new-user' : 'crew-new-user').value.trim();
+            var np = document.getElementById(src === 'dp' ? 'dp-new-pass' : 'crew-new-pass').value;
+            if (!nu || !np) return;
+            if (state.accounts.some(function (a) { return a.id !== prof.id && a.user === nu; })) {
+                toast('Toto uživatelské jméno už existuje', 'err');
+                return;
+            }
+            prof.user = nu;
+            prof.pass = np;
+            saveState(true);
+            toast('Přihlašovací údaje byly úspěšně změněny');
+        }
+
+        function showLoggedInView() {
+            document.getElementById('view-login').classList.add('hidden');
+            document.getElementById('app-shell').classList.remove('hidden');
+            var v = state.session.activeView;
+            var isAdmin = state.session.role === 'admin';
+            var switcher = document.getElementById('admin-view-switcher');
+            switcher.classList.toggle('hidden', !isAdmin);
+            switcher.classList.toggle('flex', isAdmin);
+
+            document.getElementById('view-crew').classList.toggle('hidden', v !== 'crew');
+            document.getElementById('view-dispatch').classList.toggle('hidden', v !== 'dispatch');
+            document.getElementById('view-admin').classList.toggle('hidden', v !== 'admin');
+            document.getElementById('hdr-status-btn').classList.toggle('hidden', v !== 'crew');
+            document.getElementById('hdr-gps-btn').classList.toggle('hidden', v !== 'crew');
+
+            refreshUI();
+            if (v === 'crew') {
+                startLiveGpsTracking();
+                switchTab(state.tab || 'active');
+            } else {
+                stopLiveGpsTracking();
+                if (v === 'dispatch') {
+                    renderDispatch();
+                    setTimeout(initDispatchMap, 120);
+                } else if (v === 'admin') {
+                    renderAdmin();
+                }
+            }
+        }
+
+        /* =============================================================
+           2. PERSISTENCE & DAILY BACKUPS
+        ============================================================== */
+        function loadState() {
+            try {
+                var raw = localStorage.getItem(STORAGE_KEY);
+                if (raw) {
+                    var parsed = JSON.parse(raw);
+                    state = Object.assign({}, state, parsed);
+                }
+            } catch (e) {}
+            if (!state.accounts || !state.accounts.length) {
+                state.accounts = JSON.parse(JSON.stringify(DEFAULT_ACCOUNTS));
+            }
+        }
+
+        function saveState(sync) {
+            if (sync === undefined) sync = true;
+            try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+            createDailyBackup(false);
+            if (sync && bc) {
+                try { bc.postMessage({ type: 'SYNC', payload: state }); } catch (e) {}
+            }
+        }
+
+        function createDailyBackup(notify) {
+            try {
+                var key = BACKUP_PREFIX + new Date().toISOString().slice(0, 10);
+                localStorage.setItem(key, JSON.stringify(state));
+                if (notify) toast('Denní záloha vytvořena (' + key + ')');
+            } catch (e) {}
+        }
+
+        function getDailyBackupKeys() {
+            var keys = [];
+            try {
+                for (var i = 0; i < localStorage.length; i++) {
+                    var k = localStorage.key(i);
+                    if (k && k.indexOf(BACKUP_PREFIX) === 0) keys.push(k);
+                }
+            } catch (e) {}
+            return keys.sort().reverse();
+        }
+
+        function downloadBackup(key) {
+            try {
+                var raw = localStorage.getItem(key);
+                if (!raw) return;
+                var a = document.createElement('a');
+                a.href = URL.createObjectURL(new Blob([raw], { type: 'application/json' }));
+                a.download = key + '.json';
+                a.click();
+                toast('Záloha stažena');
+            } catch (e) {}
+        }
+
+        function restoreBackup(key) {
+            try {
+                var raw = localStorage.getItem(key);
+                if (!raw) return;
+                var s = state.session;
+                state = JSON.parse(raw);
+                state.session = s;
+                saveState(true);
+                refreshUI();
+                toast('Záloha obnovena');
+            } catch (e) {
+                toast('Chyba obnovení zálohy', 'err');
+            }
+        }
+
+        function importJsonBackup(event) {
+            var file = event.target.files && event.target.files[0];
+            if (!file) return;
+            var reader = new FileReader();
+            reader.onload = function () {
+                try {
+                    var parsed = JSON.parse(reader.result);
+                    var s = state.session;
+                    state = Object.assign({}, state, parsed);
+                    state.session = s;
+                    saveState(true);
+                    refreshUI();
+                    renderSettings();
+                    toast('JSON záloha úspěšně obnovena');
+                } catch (e) {
+                    toast('Neplatný JSON soubor', 'err');
+                }
+            };
+            reader.readAsText(file);
+        }
+
+        /* =============================================================
+           3. AUDIO, THEME, VRZ, TOAST & CLIPBOARD
+        ============================================================== */
+        var audioCtx = null;
+        function playTone(freq, start, dur, type, vol) {
+            try {
+                if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+                if (audioCtx.state === 'suspended') audioCtx.resume();
+                var o = audioCtx.createOscillator();
+                var g = audioCtx.createGain();
+                o.type = type || 'sine';
+                o.frequency.value = freq;
+                g.gain.setValueAtTime(vol || 0.14, audioCtx.currentTime + start);
+                g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + start + dur);
+                o.connect(g);
+                g.connect(audioCtx.destination);
+                o.start(audioCtx.currentTime + start);
+                o.stop(audioCtx.currentTime + start + dur);
+            } catch (e) {}
+        }
+        function playStatusSound(st) {
+            if (!state.soundOn) return;
+            if (st === 'VRZ') { playTone(720, 0, 0.15, 'triangle', 0.18); playTone(960, 0.16, 0.18, 'triangle', 0.18); }
+            else if (st === 'Výjezd') { playTone(660, 0, 0.1); playTone(880, 0.11, 0.1); playTone(1046, 0.22, 0.15); }
+            else if (st === 'Na místě') { playTone(784, 0, 0.09); playTone(784, 0.13, 0.12); }
+            else { playTone(523, 0, 0.14); playTone(659, 0.12, 0.18); }
+        }
+        function toggleSound() {
+            state.soundOn = !state.soundOn;
+            saveState(false);
+            document.getElementById('sound-icon').textContent = state.soundOn ? '🔊' : '🔇';
+        }
+        function toggleTheme() {
+            state.theme = state.theme === 'dark' ? 'light' : 'dark';
+            document.documentElement.classList.toggle('dark', state.theme === 'dark');
+            document.getElementById('theme-icon').textContent = state.theme === 'dark' ? '☀️' : '🌙';
+            saveState(false);
+        }
+        function toggleVRZ() {
+            state.vrz = !state.vrz;
+            document.getElementById('vrz-bar').classList.toggle('hidden', !state.vrz);
+            document.getElementById('vrz-dot').className = state.vrz ? 'w-2 h-2 rounded-full bg-ascr-yellow animate-ping' : 'w-2 h-2 rounded-full bg-slate-400';
+            if (state.vrz) playStatusSound('VRZ');
+            saveState(false);
+        }
+        function toast(msg, type) {
+            var c = document.getElementById('toast');
+            if (!c) return;
+            var bg = type === 'err' ? 'bg-ascr-red' : type === 'warn' ? 'bg-amber-500 text-slate-950' : 'bg-slate-900 border border-slate-600';
+            c.innerHTML = '<div class="' + bg + ' text-white px-4 py-2.5 rounded-2xl shadow-2xl text-xs font-extrabold">' + msg + '</div>';
+            clearTimeout(window._tt);
+            window._tt = setTimeout(function () { c.innerHTML = ''; }, 2800);
+        }
+        function copyText(text) {
+            try {
+                var ta = document.createElement('textarea');
+                ta.value = text;
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.select();
+                document.execCommand('copy');
+                document.body.removeChild(ta);
+                toast('Zkopírováno: ' + text);
+            } catch (e) {
+                toast('Nepodařilo se zkopírovat', 'err');
+            }
+        }
+
+        /* =============================================================
+           4. CONTACTS DIRECTORY (8 ZS ASČR PZ BLOCKS)
+        ============================================================== */
+        function buildContactsHtml() {
+            var cards = WORK_CONTACTS.map(function (c) {
+                var phonesHtml = c.phones.map(function (p) {
+                    return '<div class="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700">' +
+                        '<span class="font-mono font-black text-sm">' + p.label + '</span>' +
+                        '<div class="flex flex-wrap gap-1.5">' +
+                        '<a href="tel:' + p.num + '" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold">📞 Volat</a>' +
+                        (p.sms ? '<a href="sms:' + p.num + '" class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-extrabold">💬 SMS</a>' : '') +
+                        '<button type="button" onclick="copyText(\'' + p.label + '\')" class="px-2.5 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold">Kopírovat</button>' +
+                        '</div></div>';
+                }).join('');
+                var emailHtml = c.email
+                    ? '<div class="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">' +
+                      '<span class="font-mono text-sky-600 dark:text-sky-400 font-bold break-all">' + c.email + '</span>' +
+                      '<a href="mailto:' + c.email + '" class="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-extrabold">✉️ E-mail</a></div>'
+                    : '';
+                var speedHtml = c.speed
+                    ? '<p class="text-[11px] font-bold text-ascr-red dark:text-red-400 bg-red-500/10 px-2.5 py-1.5 rounded-lg">' + c.speed + '</p>'
+                    : '';
+                return '<div class="bg-white dark:bg-ascr-darkcard rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-2.5 shadow-sm">' +
+                    '<div><h4 class="font-extrabold text-sm leading-snug">' + c.title + '</h4>' +
+                    (c.sub ? '<p class="text-[11px] text-slate-500 italic">' + c.sub + '</p>' : '') + '</div>' +
+                    '<div class="space-y-1.5">' + phonesHtml + '</div>' +
+                    emailHtml + speedHtml + '</div>';
+            }).join('');
+
+            return '<div class="grid grid-cols-1 md:grid-cols-2 gap-3">' + cards + '</div>' +
+                '<div class="p-4 rounded-2xl bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-center text-xs">' +
+                '<span class="font-extrabold">Adresa základny:</span> <span class="font-mono">ZS ASČR, U Včely 1442, Praha 5</span></div>';
+        }
+
+        function renderContacts() {
+            var tab = document.getElementById('tab-contacts');
+            if (tab) {
+                tab.innerHTML = '<div><h2 class="text-xl font-extrabold">Důležité pracovní kontakty ZS ASČR PZ</h2>' +
+                    '<p class="text-xs text-slate-500">Kliknutím můžete rovnou volat, poslat SMS, napsat e-mail nebo zkopírovat číslo.</p></div>' +
+                    buildContactsHtml();
+            }
+        }
+
+        function openContactsModal() {
+            var body = document.getElementById('modal-contacts-body');
+            if (body) body.innerHTML = buildContactsHtml();
+            var m = document.getElementById('modal-contacts');
+            if (m) m.classList.remove('hidden');
+        }
+
+        /* =============================================================
+           5. ADMIN ACCOUNT MANAGEMENT
+        ============================================================== */
+        function toggleAdminRoleFields() {
+            var r = document.getElementById('adm-role').value;
+            var needsCar = (r === 'crew' || r === 'both');
+            document.getElementById('adm-car-wrap').classList.toggle('hidden', !needsCar);
+            document.getElementById('adm-base-wrap').classList.toggle('hidden', !needsCar);
+        }
+        function adminCreateAccount(e) {
+            e.preventDefault();
+            var role = document.getElementById('adm-role').value;
+            var user = document.getElementById('adm-user').value.trim();
+            var pass = document.getElementById('adm-pass').value;
+            var name = document.getElementById('adm-name').value.trim();
+            var car = document.getElementById('adm-car').value.trim() || 'KEZ 328';
+            var baseAddr = document.getElementById('adm-base').value.trim() || 'Zbraslav, ul. U Včely';
+
+            if (state.accounts.some(function (a) { return a.user === user; })) {
+                toast('Uživatelské jméno už existuje!', 'err');
+                return;
+            }
+            var id = 'acc_' + Date.now();
+            state.accounts.push({
+                id: id,
+                role: role,
+                allowCrew: (role === 'crew' || role === 'both' || role === 'admin'),
+                allowDispatch: (role === 'dispatch' || role === 'both' || role === 'admin'),
+                user: user,
+                pass: pass,
+                name: name,
+                car: (role === 'dispatch') ? 'DISPEČINK' : car,
+                medic: name,
+                driver: name,
+                baseAddr: baseAddr
+            });
+            if (role === 'crew' || role === 'both') {
+                state.fleetStatus[id] = 'Volní / U Včely';
+                state.lastOdo[id] = '0';
+            }
+            saveState(true);
+            document.getElementById('adm-user').value = '';
+            document.getElementById('adm-pass').value = '';
+            document.getElementById('adm-name').value = '';
+            renderAdmin();
+            toast('Účet "' + user + '" vytvořen!');
+        }
+        function adminUpdateAccount(id) {
+            var acc = state.accounts.find(function (a) { return a.id === id; });
+            if (!acc) return;
+            var uEl = document.getElementById('edit-u-' + id);
+            var pEl = document.getElementById('edit-p-' + id);
+            var cEl = document.getElementById('edit-c-' + id);
+            if (uEl) acc.user = uEl.value.trim();
+            if (pEl) acc.pass = pEl.value;
+            if (cEl && acc.role !== 'dispatch') acc.car = cEl.value.trim();
+            saveState(true);
+            toast('Účet "' + acc.user + '" upraven');
+        }
+        function adminDeleteAccount(id) {
+            if (id === 'admin') { toast('Hlavního admina nelze smazat', 'err'); return; }
+            state.accounts = state.accounts.filter(function (a) { return a.id !== id; });
+            saveState(true);
+            renderAdmin();
+            toast('Účet smazán');
+        }
+        function renderAdmin() {
+            var list = document.getElementById('admin-accounts-list');
+            if (!list) return;
+            var roleLabels = { crew: '🚑 Posádka', dispatch: '🖥️ Dispečink', both: '🚑+🖥️ Posádka & Disp.', admin: '👑 Admin' };
+            list.innerHTML = state.accounts.map(function (a) {
+                return '<div class="p-3 rounded-xl bg-slate-800/80 border border-slate-700 grid grid-cols-1 md:grid-cols-6 gap-2 items-center">' +
+                    '<div class="md:col-span-1"><span class="px-2 py-0.5 rounded bg-slate-900 font-bold text-[10px]">' + (roleLabels[a.role] || a.role) + '</span><div class="font-bold mt-1">' + a.name + '</div></div>' +
+                    '<input id="edit-u-' + a.id + '" value="' + a.user + '" placeholder="Jméno" class="h-9 px-2 rounded-lg bg-slate-950 border border-slate-700 font-mono">' +
+                    '<input id="edit-p-' + a.id + '" value="' + a.pass + '" placeholder="Heslo" class="h-9 px-2 rounded-lg bg-slate-950 border border-slate-700 font-mono">' +
+                    '<input id="edit-c-' + a.id + '" value="' + (a.car || '') + '" placeholder="Vůz" class="h-9 px-2 rounded-lg bg-slate-950 border border-slate-700 font-mono">' +
+                    '<div class="md:col-span-2 flex gap-1.5 justify-end">' +
+                    '<button type="button" onclick="adminUpdateAccount(\'' + a.id + '\')" class="h-9 px-3 rounded-lg bg-emerald-600 text-white font-bold">Uložit</button>' +
+                    (a.id !== 'admin' ? '<button type="button" onclick="adminDeleteAccount(\'' + a.id + '\')" class="h-9 px-3 rounded-lg bg-red-700 text-white font-bold">Smazat</button>' : '') +
+                    '</div></div>';
+            }).join('');
+        }
+
+        /* =============================================================
+           6. 1.5s HOLD BUTTON LOGIC (1500 ms)
+        ============================================================== */
+        var holdTimer = null;
+        var holdInterval = null;
+        function startHold(el, cb) {
+            cancelHold(el);
+            var prog = el.querySelector('.hold-progress');
+            var lbl = el.querySelector('.hold-countdown');
+            if (lbl && !lbl.dataset.orig) lbl.dataset.orig = lbl.textContent;
+            var start = Date.now();
+            var dur = 1500;
+            holdInterval = setInterval(function () {
+                var elapsed = Date.now() - start;
+                var pct = Math.min(100, (elapsed / dur) * 100);
+                if (prog) prog.style.width = pct + '%';
+                var left = Math.max(0.1, (dur - elapsed) / 1000).toFixed(1).replace('.', ',');
+                if (lbl) lbl.textContent = 'Držte… ' + left + ' s';
+            }, 40);
+            holdTimer = setTimeout(function () {
+                cancelHold(el);
+                cb();
+            }, dur);
+        }
+        function cancelHold(el) {
+            if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+            if (holdInterval) { clearInterval(holdInterval); holdInterval = null; }
+            if (el) {
+                var prog = el.querySelector('.hold-progress');
+                var lbl = el.querySelector('.hold-countdown');
+                if (prog) prog.style.width = '0%';
+                if (lbl && lbl.dataset.orig) lbl.textContent = lbl.dataset.orig;
+            }
+        }
+        function attachHold(btn, cb) {
+            if (!btn) return;
+            btn.addEventListener('pointerdown', function (e) {
+                if (e.button !== undefined && e.button !== 0) return;
+                startHold(btn, cb);
+            });
+            btn.addEventListener('pointerup', function () { cancelHold(btn); });
+            btn.addEventListener('pointerleave', function () { cancelHold(btn); });
+            btn.addEventListener('pointercancel', function () { cancelHold(btn); });
+            btn.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+        }
+        function openStatusHoldSheet() {
+            var prof = getCurrentProfile();
+            if (!prof) return;
+            var grid = document.getElementById('status-hold-grid');
+            grid.innerHTML = STATUS_LIST.map(function (st, idx) {
+                return '<button type="button" id="sh-btn-' + idx + '" class="hold-btn h-12 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 font-extrabold text-sm">' +
+                    '<div class="hold-progress"></div>' +
+                    '<span class="hold-countdown relative z-10">' + st + '</span>' +
+                    '</button>';
+            }).join('');
+            STATUS_LIST.forEach(function (st, idx) {
+                attachHold(document.getElementById('sh-btn-' + idx), function () {
+                    document.getElementById('modal-status-hold').classList.add('hidden');
+                    applyCrewStatus(prof.id, st);
+                });
+            });
+            document.getElementById('modal-status-hold').classList.remove('hidden');
+        }
+        function applyCrewStatus(carId, st) {
+            var doApply = function () {
+                state.fleetStatus[carId] = st;
+                playStatusSound(st);
+                saveState(true);
+                refreshUI();
+                toast('Status změněn: ' + st);
+            };
+            if (st === 'Na místě') {
+                var j = getActiveJob();
+                openOdoModal(j ? j.id : null, 's3', 'Příjezd na místo', doApply);
+                return;
+            }
+            doApply();
+        }
+
+        /* =============================================================
+           7. MANDATORY ODOMETER MODAL (#modal-odo)
+        ============================================================== */
+        var pendingOdo = null;
+        function openOdoModal(jobId, stepKey, stepLabel, onOk) {
+            var carId = (state.session && state.session.id) ? state.session.id : 'kez328';
+            var last = Number(state.lastOdo[carId] || 0);
+            pendingOdo = { jobId: jobId, carId: carId, stepKey: stepKey, last: last, onOk: onOk };
+            document.getElementById('mo-step-lbl').textContent = stepLabel;
+            document.getElementById('mo-last-odo').textContent = last ? (last + ' km') : '— km';
+            var inp = document.getElementById('mo-input');
+            inp.value = last ? String(last) : '';
+            document.getElementById('mo-err').classList.add('hidden');
+            document.getElementById('modal-odo').classList.remove('hidden');
+            setTimeout(function () { inp.focus(); inp.select(); }, 80);
+        }
+        function confirmOdoModal(e) {
+            e.preventDefault();
+            if (!pendingOdo) return;
+            var val = Number(document.getElementById('mo-input').value);
+            if (!isFinite(val) || val < pendingOdo.last) {
+                var err = document.getElementById('mo-err');
+                err.textContent = 'Stav km nesmí být nižší než ' + pendingOdo.last + ' km.';
+                err.classList.remove('hidden');
+                return;
+            }
+            var j = state.jobs.find(function (x) { return x.id === pendingOdo.jobId; });
+            if (j) {
+                if (!j.odometer) j.odometer = {};
+                if (pendingOdo.stepKey) j.odometer[pendingOdo.stepKey] = String(val);
+            }
+            state.lastOdo[pendingOdo.carId] = String(val);
+            var cb = pendingOdo.onOk;
+            pendingOdo = null;
+            document.getElementById('modal-odo').classList.add('hidden');
+            saveState(true);
+            if (cb) cb(val);
+        }
+        function calcJobKm(j) {
+            var o = (j && j.odometer) || {};
+            var vals = ['s2', 's3', 's4', 's5', 's7'].map(function (k) { return Number(o[k]); }).filter(function (x) { return isFinite(x) && x > 0; });
+            return vals.length >= 2 ? (Math.max.apply(null, vals) - Math.min.apply(null, vals)) : 0;
+        }
+
+        /* =============================================================
+           8. REQUISITION UPLOAD (PHOTO / PDF)
+        ============================================================== */
+        function handleReqUpload(event, jobId, patientId) {
+            var file = event.target.files && event.target.files[0];
+            if (!file) return;
+            var reader = new FileReader();
+            reader.onload = function () {
+                var j = state.jobs.find(function (x) { return x.id === jobId; });
+                var p = j && j.patients ? j.patients.find(function (x) { return x.id === patientId; }) : null;
+                if (!p) return;
+                if (file.type.indexOf('image/') === 0) {
+                    var img = new Image();
+                    img.onload = function () {
+                        var c = document.createElement('canvas');
+                        var max = 900;
+                        var scale = Math.min(1, max / Math.max(img.width, img.height));
+                        c.width = img.width * scale;
+                        c.height = img.height * scale;
+                        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+                        p.reqData = c.toDataURL('image/jpeg', 0.72);
+                        p.reqName = file.name;
+                        saveState(true);
+                        renderActiveJob();
+                        toast('Žádanka uložena a odeslána dispečinku');
+                    };
+                    img.src = reader.result;
+                } else {
+                    p.reqData = reader.result;
+                    p.reqName = file.name;
+                    saveState(true);
+                    renderActiveJob();
+                    toast('Žádanka (PDF) uložena');
+                }
+            };
+            reader.readAsDataURL(file);
+        }
+        function viewReq(jobId, patientId) {
+            var j = state.jobs.find(function (x) { return x.id === jobId; });
+            var p = j && j.patients ? j.patients.find(function (x) { return x.id === patientId; }) : null;
+            if (!p || !p.reqData) return;
+            document.getElementById('mrv-title').textContent = 'Žádanka: ' + (p.pkzt || p.destName);
+            var dl = document.getElementById('mrv-dl');
+            dl.href = p.reqData;
+            dl.download = p.reqName || 'zadanka.jpg';
+            document.getElementById('mrv-body').innerHTML = p.reqData.indexOf('data:image/') === 0
+                ? '<img src="' + p.reqData + '" class="max-h-[75vh] rounded-xl border">'
+                : '<p class="text-sm font-bold p-6">Soubor PDF je připraven ke stažení tlačítkem „Stáhnout“.</p>';
+            document.getElementById('modal-req-view').classList.remove('hidden');
+        }
+
+        /* =============================================================
+           9. ACTIVE RIDE, NEW JOB, QUEUE & SIGNATURE
+        ============================================================== */
+        function getActiveJob() {
+            var prof = getCurrentProfile();
+            if (prof && state.session && state.session.activeView === 'crew') {
+                var mine = state.jobs.filter(function (j) { return j.carId === prof.id || j.assignedCar === prof.car; });
+                return mine.find(function (j) { return j.id === state.activeJobId; }) ||
+                    mine.find(function (j) { return j.status === 'active'; }) ||
+                    mine[0] || state.jobs[0] || null;
+            }
+            return state.jobs.find(function (j) { return j.id === state.activeJobId; }) || state.jobs[0] || null;
+        }
+
+        function renderActiveJob() {
+            var box = document.getElementById('tab-active');
+            if (!box) return;
+            var j = getActiveJob();
+            if (!j) {
+                box.innerHTML = '<div class="p-8 text-center bg-white dark:bg-ascr-darkcard rounded-2xl border border-slate-200 dark:border-slate-800 space-y-3">' +
+                    '<h2 class="font-extrabold text-lg">Žádná aktivní jízda</h2>' +
+                    '<button type="button" onclick="openNewJobModal()" class="h-11 px-5 rounded-xl bg-ascr-red text-white font-extrabold">+ Nová jízda</button></div>';
+                return;
+            }
+            var nextMeta = STEP_META[Math.min(6, j.step)];
+            var stepsHtml = STEP_META.map(function (s, i) {
+                var done = !!j.times[s.key];
+                var odo = (j.odometer && j.odometer[s.key]) ? (' • ' + j.odometer[s.key] + ' km') : '';
+                return '<div class="p-2 rounded-xl border text-[10px] ' + (done ? 'bg-emerald-50 dark:bg-emerald-900/25 border-emerald-500/60' : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700') + '">' +
+                    '<span class="font-bold block">' + (i + 1) + '. ' + s.label + '</span>' +
+                    '<span class="font-mono font-extrabold">' + (j.times[s.key] || '--:--') + odo + '</span></div>';
+            }).join('');
+
+            var ptsHtml = j.patients.map(function (p, idx) {
+                return '<div class="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200 dark:border-slate-700 space-y-2 text-xs">' +
+                    '<div class="flex flex-wrap items-center justify-between gap-2">' +
+                    '<b>' + (idx + 1) + '. ' + p.from + ' → ' + p.destName + '</b>' +
+                    '<span class="font-mono px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-900">PKZT: ' + (p.pkzt || '—') + ' • ZP: ' + (p.zp || '—') + ' • ' + (p.kodDopravy || 'DRNR') + '</span>' +
+                    '</div>' +
+                    '<div class="flex flex-wrap items-center gap-2">' +
+                    '<label class="px-3 py-1.5 rounded-xl bg-ascr-yellow text-slate-950 font-extrabold cursor-pointer">' +
+                    '📷 Nahrát / vyfotit žádanku' +
+                    '<input type="file" accept="image/*,.pdf" capture="environment" onchange="handleReqUpload(event,\'' + j.id + '\',\'' + p.id + '\')" class="hidden">' +
+                    '</label>' +
+                    (p.reqData ? '<button type="button" onclick="viewReq(\'' + j.id + '\',\'' + p.id + '\')" class="px-3 py-1.5 rounded-xl bg-emerald-600 text-white font-extrabold">👁️ Zobrazit žádanku</button>' : '<span class="text-slate-400">Žádanka nenahrána</span>') +
+                    '</div></div>';
+            }).join('');
+
+            box.innerHTML =
+                '<div class="bg-white dark:bg-ascr-darkcard rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 space-y-4 shadow-sm">' +
+                '<div class="flex flex-wrap items-center justify-between gap-2">' +
+                '<div><span class="font-mono text-xs text-slate-500">' + j.id + '</span><h2 class="text-xl font-black">' + j.title + '</h2></div>' +
+                '<span class="px-3 py-1 rounded-xl bg-emerald-600/20 text-emerald-500 font-mono text-xs font-extrabold">' + calcJobKm(j) + ' km</span>' +
+                '</div>' +
+                (j.step < 7
+                    ? '<button type="button" id="btn-hold-step" class="hold-btn w-full min-h-[58px] rounded-2xl bg-ascr-red hover:bg-red-700 text-white font-black text-sm sm:text-base shadow-lg">' +
+                      '<div class="hold-progress"></div>' +
+                      '<span class="hold-countdown relative z-10">Podržte 1,5 s • Krok ' + (j.step + 1) + '/7: ' + nextMeta.label + '</span>' +
+                      '</button>'
+                    : '<div class="p-3 rounded-2xl bg-emerald-600 text-white text-center font-extrabold text-sm">✓ Jízda dokončena a propsána do Stazky (SEVT)</div>') +
+                '<div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-1.5">' + stepsHtml + '</div>' +
+                '<div class="space-y-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">' +
+                '<div class="flex items-center justify-between">' +
+                '<h3 class="text-xs font-extrabold uppercase text-slate-500">Pacienti / zastávky (' + j.patients.length + ')</h3>' +
+                '<button type="button" onclick="addPatientToActiveJob(\'' + j.id + '\')" class="px-3 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-extrabold">+ Přidat pacienta</button>' +
+                '</div>' + ptsHtml + '</div>' +
+                '<div class="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2">' +
+                '<div class="flex items-center justify-between"><span class="text-xs font-extrabold uppercase text-slate-500">Podpis předání / řidiče</span><button type="button" onclick="clearSig(\'' + j.id + '\')" class="text-xs font-bold text-ascr-red">Smazat</button></div>' +
+                '<div class="bg-white rounded-xl border-2 border-dashed border-slate-300 p-1"><canvas id="sig-canvas" class="sig-canvas w-full h-28 rounded-lg"></canvas></div>' +
+                '</div></div>';
+
+            attachHold(document.getElementById('btn-hold-step'), function () { advanceStep(j.id); });
+            setTimeout(function () { initSigCanvas(j.id); }, 60);
+        }
+
+        function advanceStep(id) {
+            var j = state.jobs.find(function (x) { return x.id === id; });
+            if (!j || j.step >= 7) return;
+            var m = STEP_META[j.step];
+            var complete = function () {
+                j.times[m.key] = new Date().toTimeString().slice(0, 8);
+                j.step += 1;
+                j.status = j.step >= 7 ? 'done' : 'active';
+                state.fleetStatus[j.carId] = m.vStatus;
+                playStatusSound(m.vStatus);
+                saveState(true);
+                refreshUI();
+                toast('Zapsáno: ' + m.label);
+            };
+            if (['s2', 's3', 's4', 's5', 's7'].indexOf(m.key) !== -1) {
+                openOdoModal(j.id, m.key, 'Krok ' + (j.step + 1) + '/7: ' + m.label, complete);
+                return;
+            }
+            complete();
+        }
+
+        function addPatientToActiveJob(jobId) {
+            var j = state.jobs.find(function (x) { return x.id === jobId; });
+            if (!j) return;
+            j.patients.push({
+                id: 'p' + Date.now(),
+                from: 'Další zastávka',
+                destType: 'custom',
+                hospId: 'CUSTOM',
+                destName: 'Vlastní adresa / nemocnice',
+                pkzt: 'P-' + Math.floor(1000 + Math.random() * 8999),
+                zp: '111',
+                kodDopravy: 'DRNR',
+                note: '',
+                reqData: null,
+                reqName: ''
+            });
+            saveState(true);
+            renderActiveJob();
+            toast('Pacient přidán');
+        }
+
+        function initSigCanvas(jobId) {
+            var canvas = document.getElementById('sig-canvas');
+            if (!canvas) return;
+            var r = canvas.getBoundingClientRect();
+            canvas.width = r.width || 300;
+            canvas.height = r.height || 110;
+            var ctx = canvas.getContext('2d');
+            ctx.lineWidth = 2.4;
+            ctx.lineCap = 'round';
+            ctx.strokeStyle = '#0F172A';
+            var j = state.jobs.find(function (x) { return x.id === jobId; });
+            if (j && j.sig) {
+                var img = new Image();
+                img.onload = function () { ctx.drawImage(img, 0, 0); };
+                img.src = j.sig;
+            }
+            var draw = false;
+            var pos = function (e) { var b = canvas.getBoundingClientRect(); return { x: e.clientX - b.left, y: e.clientY - b.top }; };
+            canvas.onpointerdown = function (e) { draw = true; var p = pos(e); ctx.beginPath(); ctx.moveTo(p.x, p.y); };
+            canvas.onpointermove = function (e) { if (!draw) return; var p = pos(e); ctx.lineTo(p.x, p.y); ctx.stroke(); };
+            canvas.onpointerup = function () { if (!draw) return; draw = false; if (j) { j.sig = canvas.toDataURL(); saveState(true); } };
+        }
+        function clearSig(id) {
+            var j = state.jobs.find(function (x) { return x.id === id; });
+            if (j) { j.sig = null; saveState(true); renderActiveJob(); }
+        }
+
+        var draftPatients = [];
+        function openNewJobModal() {
+            var prof = getCurrentProfile();
+            draftPatients = [{
+                from: (prof && prof.baseAddr) ? prof.baseAddr : 'Zbraslav, U Včely',
+                destType: 'hosp',
+                hospId: 'motol',
+                destCustom: '',
+                pkzt: '',
+                zp: '111',
+                kodDopravy: 'DRNR',
+                note: ''
+            }];
+            renderDraftPatients();
+            document.getElementById('modal-new-job').classList.remove('hidden');
+        }
+        function addDraftPatientRow() {
+            draftPatients.push({ from: '', destType: 'custom', hospId: 'motol', destCustom: '', pkzt: '', zp: '111', kodDopravy: 'DRNR', note: '' });
+            renderDraftPatients();
+        }
+        function renderDraftPatients() {
+            var wrap = document.getElementById('nj-patients-wrap');
+            wrap.innerHTML = draftPatients.map(function (p, i) {
+                var destSelect = p.destType === 'hosp'
+                    ? '<select onchange="draftPatients[' + i + '].hospId=this.value" class="h-10 px-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700">' +
+                      HOSPITALS_SEED.map(function (h) { return '<option value="' + h.id + '"' + (p.hospId === h.id ? ' selected' : '') + '>' + h.name + '</option>'; }).join('') + '</select>'
+                    : '<input value="' + (p.destCustom || '') + '" oninput="draftPatients[' + i + '].destCustom=this.value" placeholder="Adresa (např. domů)" class="h-10 px-2 rounded-lg bg-white dark:bg-slate-900 border border-ascr-red/60">';
+                return '<div class="p-3 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 space-y-2 text-xs">' +
+                    '<div class="flex justify-between font-extrabold"><span>Pacient / zastávka #' + (i + 1) + '</span>' +
+                    (draftPatients.length > 1 ? '<button type="button" onclick="draftPatients.splice(' + i + ',1);renderDraftPatients()" class="text-ascr-red">Odebrat</button>' : '') + '</div>' +
+                    '<input value="' + (p.from || '') + '" oninput="draftPatients[' + i + '].from=this.value" placeholder="Odkud (stanice / ulice)" class="w-full h-10 px-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700">' +
+                    '<div class="grid grid-cols-2 gap-2">' +
+                    '<select onchange="draftPatients[' + i + '].destType=this.value;renderDraftPatients()" class="h-10 px-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700">' +
+                    '<option value="hosp"' + (p.destType === 'hosp' ? ' selected' : '') + '>🏥 Nemocnice</option>' +
+                    '<option value="custom"' + (p.destType === 'custom' ? ' selected' : '') + '>🏠 Vlastní adresa (domů)</option>' +
+                    '</select>' + destSelect + '</div>' +
+                    '<div class="grid grid-cols-3 gap-2">' +
+                    '<input value="' + (p.pkzt || '') + '" oninput="draftPatients[' + i + '].pkzt=this.value" placeholder="PKZT / Kód" class="h-9 px-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 font-mono">' +
+                    '<input value="' + (p.zp || '') + '" oninput="draftPatients[' + i + '].zp=this.value" placeholder="ZP (111)" class="h-9 px-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 font-mono">' +
+                    '<input value="' + (p.kodDopravy || '') + '" oninput="draftPatients[' + i + '].kodDopravy=this.value" placeholder="Kód dopravy" class="h-9 px-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 font-mono">' +
+                    '</div></div>';
+            }).join('');
+        }
+        function fillFromCurrentGPS() {
+            if (!navigator.geolocation) { toast('Prohlížeč nepodporuje GPS', 'warn'); return; }
+            navigator.geolocation.getCurrentPosition(function (p) {
+                draftPatients[0].from = 'GPS (' + p.coords.latitude.toFixed(4) + ', ' + p.coords.longitude.toFixed(4) + ')';
+                renderDraftPatients();
+                toast('GPS nastaveno pro 1. zastávku');
+            }, function () { toast('GPS nedostupné', 'warn'); });
+        }
+        function createNewJob(e) {
+            e.preventDefault();
+            var prof = getCurrentProfile();
+            var carId = (prof && prof.id) || 'kez328';
+            var assignedCar = (prof && prof.car && prof.car !== 'DISPEČINK') ? prof.car : 'KEZ 328';
+            var j = {
+                id: 'J-' + Math.floor(1000 + Math.random() * 8999),
+                carId: carId,
+                assignedCar: assignedCar,
+                status: 'waiting',
+                priority: document.getElementById('nj-prio').value,
+                title: document.getElementById('nj-title').value.trim(),
+                step: 0,
+                times: { s1: '', s2: '', s3: '', s4: '', s5: '', s6: '', s7: '' },
+                odometer: { s2: '', s3: '', s4: '', s5: '', s7: '' },
+                sig: null,
+                patients: draftPatients.map(function (p, i) {
+                    var h = HOSPITALS_SEED.find(function (x) { return x.id === p.hospId; });
+                    return {
+                        id: 'p' + Date.now() + i,
+                        from: p.from || 'Zbraslav',
+                        destType: p.destType,
+                        hospId: p.destType === 'hosp' ? p.hospId : 'CUSTOM',
+                        destName: p.destType === 'hosp' ? (h ? h.name : 'Nemocnice') : (p.destCustom || 'Vlastní adresa'),
+                        pkzt: p.pkzt,
+                        zp: p.zp,
+                        kodDopravy: p.kodDopravy,
+                        note: p.note,
+                        reqData: null,
+                        reqName: ''
+                    };
+                })
+            };
+            state.jobs.unshift(j);
+            state.activeJobId = j.id;
+            saveState(true);
+            document.getElementById('modal-new-job').classList.add('hidden');
+            refreshUI();
+            switchTab('active');
+            toast('Jízda vytvořena');
+        }
+        function renderQueue() {
+            var prof = getCurrentProfile();
+            var list = (prof && state.session && state.session.activeView === 'crew')
+                ? state.jobs.filter(function (j) { return j.carId === prof.id || j.assignedCar === prof.car; })
+                : state.jobs;
+            document.getElementById('queue-list').innerHTML = list.length ? list.map(function (j) {
+                return '<article class="bg-white dark:bg-ascr-darkcard rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-2 shadow-sm">' +
+                    '<div class="flex justify-between text-xs"><span class="font-mono text-slate-500">' + j.id + ' • ' + (j.assignedCar || j.carId.toUpperCase()) + '</span><span class="font-bold uppercase">' + j.status + '</span></div>' +
+                    '<h3 class="font-extrabold text-base">' + j.title + '</h3>' +
+                    '<p class="text-xs text-slate-500">Pacientů / zastávek: <b>' + j.patients.length + '</b> • ' + calcJobKm(j) + ' km</p>' +
+                    '<button type="button" onclick="state.activeJobId=\'' + j.id + '\';switchTab(\'active\')" class="w-full h-10 rounded-xl bg-ascr-red text-white text-xs font-extrabold">Otevřít</button>' +
+                    '</article>';
+            }).join('') : '<div class="col-span-full p-6 text-center text-slate-500 font-bold bg-white dark:bg-ascr-darkcard rounded-2xl border border-slate-200 dark:border-slate-800">Pro váš vůz zatím nejsou přiřazeny žádné jízdy.</div>';
+        }
+
+        /* =============================================================
+           10. STAZKA (SEVT 24 003 205) & LOGBOOK
+        ============================================================== */
+        function renderStazka() {
+            var box = document.getElementById('tab-stazka');
+            if (!box) return;
+            var s = state.stazka;
+            box.innerHTML =
+                '<div class="flex flex-wrap items-center justify-between gap-2">' +
+                '<h2 class="text-xl font-extrabold">Kniha jízd &amp; Stazka (SEVT 24 003 205)</h2>' +
+                '<div class="flex gap-2">' +
+                '<button type="button" onclick="exportCSV()" class="h-10 px-3.5 rounded-xl bg-emerald-600 text-white text-xs font-extrabold">📊 CSV</button>' +
+                '<button type="button" onclick="openStazkaPrint(\'CURRENT\')" class="h-10 px-4 rounded-xl bg-ascr-red text-white text-xs font-extrabold">🖨️ Tisknout stazku A4</button>' +
+                '</div></div>' +
+                '<div class="bg-white dark:bg-ascr-darkcard rounded-2xl border border-slate-200 dark:border-slate-800 p-4 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">' +
+                '<label>Číslo stazky<input value="' + s.cislo + '" oninput="state.stazka.cislo=this.value;saveState(false)" class="mt-1 w-full h-9 px-2 rounded-lg border bg-transparent font-mono font-bold"></label>' +
+                '<label>IČZ (razítko)<input value="' + s.icz + '" oninput="state.stazka.icz=this.value;saveState(false)" class="mt-1 w-full h-9 px-2 rounded-lg border bg-transparent font-mono"></label>' +
+                '<label>Dne<input value="' + s.dne + '" oninput="state.stazka.dne=this.value;saveState(false)" class="mt-1 w-full h-9 px-2 rounded-lg border bg-transparent"></label>' +
+                '<label>Palivo / Litrů<input value="' + s.litru + '" oninput="state.stazka.litru=this.value;saveState(false)" placeholder="např. 42 l" class="mt-1 w-full h-9 px-2 rounded-lg border bg-transparent"></label>' +
+                '<label>Kč<input value="' + s.kc + '" oninput="state.stazka.kc=this.value;saveState(false)" placeholder="např. 1580 Kč" class="mt-1 w-full h-9 px-2 rounded-lg border bg-transparent"></label>' +
+                '<label>Přijatá záloha<input value="' + s.zaloha + '" oninput="state.stazka.zaloha=this.value;saveState(false)" class="mt-1 w-full h-9 px-2 rounded-lg border bg-transparent"></label>' +
+                '<label>Řidič 1<input value="' + s.ridic1 + '" oninput="state.stazka.ridic1=this.value;saveState(false)" class="mt-1 w-full h-9 px-2 rounded-lg border bg-transparent"></label>' +
+                '<label>Řidič 2<input value="' + s.ridic2 + '" oninput="state.stazka.ridic2=this.value;saveState(false)" class="mt-1 w-full h-9 px-2 rounded-lg border bg-transparent"></label>' +
+                '<label>Schvaluje<input value="' + s.schvaluje + '" oninput="state.stazka.schvaluje=this.value;saveState(false)" class="mt-1 w-full h-9 px-2 rounded-lg border bg-transparent"></label>' +
+                '</div>' +
+                '<div class="bg-white dark:bg-ascr-darkcard rounded-2xl border border-slate-200 dark:border-slate-800 p-3 overflow-x-auto">' +
+                '<table class="w-full text-xs border-collapse">' +
+                '<thead><tr class="bg-slate-100 dark:bg-slate-800 text-left"><th class="p-2 border">Řidič</th><th class="p-2 border">Odjezd</th><th class="p-2 border">Příjezd</th><th class="p-2 border">Odkud</th><th class="p-2 border">Kam</th><th class="p-2 border">PKZT</th><th class="p-2 border">ZP</th><th class="p-2 border">Kód</th><th class="p-2 border text-right">Km</th><th class="p-2 border text-right">Tachometr</th></tr></thead>' +
+                '<tbody>' + buildStazkaRowsHtml('CURRENT') + '</tbody></table></div>';
+        }
+
+        function buildStazkaRowsHtml(filterCarId) {
+            var prof = getCurrentProfile();
+            var jobs = state.jobs;
+            if (filterCarId === 'CURRENT' && prof && state.session && state.session.activeView === 'crew') {
+                jobs = state.jobs.filter(function (j) { return j.carId === prof.id || j.assignedCar === prof.car; });
+            } else if (filterCarId && filterCarId !== 'ALL' && filterCarId !== 'CURRENT') {
+                jobs = state.jobs.filter(function (j) { return j.carId === filterCarId || j.assignedCar === filterCarId; });
+            }
+            var rows = [];
+            jobs.forEach(function (j) {
+                var km = calcJobKm(j);
+                var tOdo = (j.odometer && (j.odometer.s7 || j.odometer.s5 || j.odometer.s3 || j.odometer.s2)) || '';
+                var crew = state.accounts.find(function (c) { return c.id === j.carId; });
+                var driverName = (crew && crew.driver) || state.stazka.ridic1 || '';
+                j.patients.forEach(function (p) {
+                    rows.push('<tr>' +
+                        '<td class="p-1.5 border">' + driverName + '</td>' +
+                        '<td class="p-1.5 border font-mono">' + (j.times.s2 || '') + '</td>' +
+                        '<td class="p-1.5 border font-mono">' + (j.times.s5 || j.times.s7 || '') + '</td>' +
+                        '<td class="p-1.5 border">' + (p.from || '') + '</td>' +
+                        '<td class="p-1.5 border">' + (p.destName || '') + '</td>' +
+                        '<td class="p-1.5 border font-mono">' + (p.pkzt || '') + '</td>' +
+                        '<td class="p-1.5 border font-mono">' + (p.zp || '') + '</td>' +
+                        '<td class="p-1.5 border font-mono">' + (p.kodDopravy || '') + '</td>' +
+                        '<td class="p-1.5 border font-mono text-right">' + (km || '') + '</td>' +
+                        '<td class="p-1.5 border font-mono text-right">' + tOdo + '</td>' +
+                        '</tr>');
+                });
+            });
+            return rows.join('') || '<tr><td colspan="10" class="p-3 text-center text-slate-400">Žádné záznamy</td></tr>';
+        }
+
+        function openStazkaPrint(filterCarId) {
+            var s = state.stazka;
+            var prof = getCurrentProfile();
+            var crewProf = (filterCarId && filterCarId !== 'ALL' && filterCarId !== 'CURRENT')
+                ? state.accounts.find(function (c) { return c.id === filterCarId || c.car === filterCarId; })
+                : prof;
+            var rz = (crewProf && crewProf.car && crewProf.car !== 'DISPEČINK') ? crewProf.car : 'KEZ 328';
+            var jobs = (filterCarId && filterCarId !== 'ALL' && filterCarId !== 'CURRENT')
+                ? state.jobs.filter(function (j) { return j.carId === filterCarId || j.assignedCar === filterCarId; })
+                : state.jobs;
+            var totalPkzt = jobs.reduce(function (a, j) { return a + j.patients.filter(function (p) { return p.pkzt; }).length; }, 0);
+            var sigJob = jobs.find(function (j) { return j.sig; });
+            var endOdo = state.lastOdo[(crewProf && crewProf.id) || 'kez328'] || '';
+
+            document.getElementById('print-only-sheet').innerHTML =
+                '<div style="border:2px solid #000;padding:8px;">' +
+                '<div style="display:flex;justify-content:space-between;border-bottom:1.5px solid #000;padding-bottom:6px;margin-bottom:6px;">' +
+                '<div><div style="font-size:15px;font-weight:900;">ZÁZNAM O PROVOZU ZDRAVOTNICKÉHO VOZIDLA</div>' +
+                '<div style="font-size:12px;font-weight:bold;">RZ: ' + rz + ' &nbsp;|&nbsp; IČZ: ' + s.icz + '</div></div>' +
+                '<div style="text-align:right;"><div style="font-size:14px;font-weight:900;font-family:monospace;">Číslo: ' + s.cislo + '</div>' +
+                '<div style="font-size:10px;">SEVT 24 003 205</div></div></div>' +
+                '<table style="width:100%;border-collapse:collapse;font-size:9px;margin-bottom:6px;">' +
+                '<tr><td style="border:1px solid #000;padding:3px;"><b>Provoz povolen od–do:</b> ' + s.povolenoOd + ' – ' + s.povolenoDo + '</td>' +
+                '<td style="border:1px solid #000;padding:3px;"><b>Dne:</b> ' + s.dne + '</td>' +
+                '<td style="border:1px solid #000;padding:3px;"><b>Stanoviště:</b> ' + s.stanoviste + '</td></tr>' +
+                '<tr><td style="border:1px solid #000;padding:3px;"><b>Rozpis směny:</b> ' + s.rozpis + '</td>' +
+                '<td style="border:1px solid #000;padding:3px;"><b>Druh a typ vozidla:</b> ' + s.druhTyp + '</td>' +
+                '<td style="border:1px solid #000;padding:3px;"><b>Řidič 1 / 2:</b> ' + s.ridic1 + ' / ' + s.ridic2 + '</td></tr></table>' +
+                '<table style="width:100%;border-collapse:collapse;font-size:9px;margin-bottom:10px;">' +
+                '<thead><tr style="background:#eee;">' +
+                '<th style="border:1px solid #000;padding:3px;">Řidič</th><th style="border:1px solid #000;padding:3px;">Odjezd</th><th style="border:1px solid #000;padding:3px;">Příjezd</th>' +
+                '<th style="border:1px solid #000;padding:3px;">Odkud</th><th style="border:1px solid #000;padding:3px;">Kam</th>' +
+                '<th style="border:1px solid #000;padding:3px;">Číslo PKZT</th><th style="border:1px solid #000;padding:3px;">ZP</th>' +
+                '<th style="border:1px solid #000;padding:3px;">Kód dopravy</th><th style="border:1px solid #000;padding:3px;">Km</th><th style="border:1px solid #000;padding:3px;">Stav tachometru</th>' +
+                '</tr></thead><tbody>' + buildStazkaRowsHtml(filterCarId) + '</tbody></table>' +
+                '<div style="display:flex;justify-content:space-between;align-items:flex-end;font-size:10px;padding-top:8px;">' +
+                '<div><b>Počet PKZT:</b> ' + totalPkzt + ' ks</div>' +
+                '<div><b>Podpis řidiče:</b> ' + (sigJob ? '<img src="' + sigJob.sig + '" style="height:28px;vertical-align:middle;">' : '__________________') + '</div>' +
+                '<div><b>Schvaluje:</b> ' + s.schvaluje + '</div>' +
+                '<div style="border:1px solid #000;padding:4px 8px;"><b>Konečný stav:</b> ' + endOdo + ' km</div></div></div>';
+            window.print();
+        }
+
+        /* =============================================================
+           11. OPENSTREETMAP (NO API KEY) & LIVE GPS TRACKING
+        ============================================================== */
+        var mainMap = null;
+        var dispatchMap = null;
+        var basemapLayer = null;
+        var routePoly = null;
+        var crewLiveMarker = null;
+        var dispatchFleetMarkers = {};
+        var gpsWatchId = null;
+        var gpsState = 'waiting';
+
+        function updateGpsBadge(status, msg) {
+            gpsState = status;
+            var btn = document.getElementById('hdr-gps-btn');
+            var dot = document.getElementById('hdr-gps-dot');
+            var txt = document.getElementById('hdr-gps-text');
+            if (!btn || !dot || !txt) return;
+            if (status === 'active') {
+                btn.className = 'h-9 px-2.5 rounded-xl bg-emerald-600/25 border border-emerald-500/60 text-emerald-300 text-[11px] font-extrabold flex items-center gap-1.5';
+                dot.className = 'w-2 h-2 rounded-full bg-emerald-400 animate-pulse';
+                txt.textContent = msg || 'GPS aktivní';
+            } else if (status === 'waiting') {
+                btn.className = 'h-9 px-2.5 rounded-xl bg-amber-600/25 border border-amber-500/60 text-amber-300 text-[11px] font-extrabold flex items-center gap-1.5';
+                dot.className = 'w-2 h-2 rounded-full bg-amber-400';
+                txt.textContent = msg || 'Čeká na GPS';
+            } else {
+                btn.className = 'h-9 px-2.5 rounded-xl bg-red-600/25 border border-red-500/60 text-red-300 text-[11px] font-extrabold flex items-center gap-1.5';
+                dot.className = 'w-2 h-2 rounded-full bg-red-400';
+                txt.textContent = msg || 'GPS vypnuto';
+            }
+        }
+
+        function startLiveGpsTracking() {
+            if (!state.session || state.session.activeView !== 'crew') return;
+            if (!navigator.geolocation) {
+                updateGpsBadge('error', 'GPS nedostupné');
+                return;
+            }
+            stopLiveGpsTracking();
+            updateGpsBadge('waiting', 'Čeká na GPS');
+            try {
+                gpsWatchId = navigator.geolocation.watchPosition(
+                    function (pos) {
+                        var prof = getCurrentProfile();
+                        if (!prof || !state.session || state.session.activeView !== 'crew') return;
+                        var carKey = (prof.car && prof.car !== 'DISPEČINK') ? prof.car : prof.id;
+                        var locObj = {
+                            lat: pos.coords.latitude,
+                            lng: pos.coords.longitude,
+                            accuracy: Math.round(pos.coords.accuracy || 0),
+                            updatedAt: new Date().toLocaleTimeString('cs-CZ', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+                            car: carKey,
+                            medic: prof.medic || prof.name
+                        };
+                        if (!state.crewLocations) state.crewLocations = {};
+                        state.crewLocations[carKey] = locObj;
+                        saveState(true);
+                        updateGpsBadge('active', 'GPS aktivní');
+                        updateCrewLiveMarker(locObj);
+                        if (dispatchMap) updateDispatchFleetMarkers();
+                    },
+                    function () {
+                        updateGpsBadge('error', 'GPS vypnuto / nepovoleno');
+                    },
+                    { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 }
+                );
+            } catch (e) {
+                updateGpsBadge('error', 'GPS nedostupné');
+            }
+        }
+
+        function stopLiveGpsTracking() {
+            if (gpsWatchId !== null && navigator.geolocation) {
+                try { navigator.geolocation.clearWatch(gpsWatchId); } catch (e) {}
+                gpsWatchId = null;
+            }
+        }
+
+        function handleGpsBadgeClick() {
+            var prof = getCurrentProfile();
+            var carKey = prof && prof.car && prof.car !== 'DISPEČINK' ? prof.car : (prof ? prof.id : '');
+            var loc = state.crewLocations && carKey ? state.crewLocations[carKey] : null;
+            if (loc && gpsState === 'active') {
+                switchTab('map');
+                setTimeout(function () {
+                    if (mainMap) {
+                        mainMap.setView([loc.lat, loc.lng], 15);
+                        updateCrewLiveMarker(loc);
+                    }
+                }, 180);
+                toast('Mapa vycentrována na vaši polohu');
+            } else {
+                startLiveGpsTracking();
+                toast('Znovu žádám o GPS polohu…');
+            }
+        }
+
+        function updateCrewLiveMarker(loc) {
+            if (!mainMap || typeof L === 'undefined' || !loc) return;
+            try {
+                var icon = L.divIcon({
+                    html: '<div class="gps-dot-wrap"><div class="gps-dot-ring"></div><div class="gps-dot-core"></div></div>',
+                    className: '',
+                    iconSize: [22, 22],
+                    iconAnchor: [11, 11]
+                });
+                var popupHtml = '<b>📍 ' + (loc.car || 'Vůz') + ' (' + (loc.medic || '') + ')</b><br>' +
+                    'GPS: ' + loc.lat.toFixed(5) + ', ' + loc.lng.toFixed(5) + '<br>' +
+                    'Přesnost: ±' + loc.accuracy + ' m<br>' +
+                    'Aktualizováno: ' + loc.updatedAt;
+                if (crewLiveMarker) {
+                    crewLiveMarker.setLatLng([loc.lat, loc.lng]);
+                    crewLiveMarker.setPopupContent(popupHtml);
+                } else {
+                    crewLiveMarker = L.marker([loc.lat, loc.lng], { icon: icon }).bindPopup(popupHtml).addTo(mainMap);
+                }
+            } catch (e) {}
+        }
+
+        function setBasemap(kind) {
+            if (!mainMap || typeof L === 'undefined') return;
+            try {
+                if (basemapLayer) mainMap.removeLayer(basemapLayer);
+                var urls = {
+                    osm: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+                    light: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+                    dark: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
+                    sat: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
+                };
+                basemapLayer = L.tileLayer(urls[kind] || urls.osm, { maxZoom: 19 }).addTo(mainMap);
+                ['osm', 'light', 'dark', 'sat'].forEach(function (k) {
+                    var b = document.getElementById('bm-' + k);
+                    if (b) b.className = k === kind ? 'px-2.5 py-1 rounded-lg bg-ascr-red text-white font-bold' : 'px-2.5 py-1 rounded-lg bg-slate-200 dark:bg-slate-800 font-bold';
+                });
+            } catch (e) {}
+        }
+
+        function populateRouteSelects() {
+            var f = document.getElementById('route-from');
+            var t = document.getElementById('route-to');
+            if (!f || !t) return;
+            f.innerHTML = '<option value="MY_GPS">📍 Moje GPS poloha</option><option value="BASE">🏠 Stanoviště U Včely</option>' +
+                HOSPITALS_SEED.map(function (h) { return '<option value="' + h.id + '">' + h.name + '</option>'; }).join('');
+            t.innerHTML = '<option value="CUSTOM">🏠 Vlastní adresa…</option>' +
+                HOSPITALS_SEED.map(function (h) { return '<option value="' + h.id + '">' + h.name + '</option>'; }).join('');
+            f.value = 'BASE';
+            t.value = 'motol';
+        }
+
+        function onRouteToChange() {
+            document.getElementById('route-to-custom').classList.toggle('hidden', document.getElementById('route-to').value !== 'CUSTOM');
+        }
+
+        function initMainMap() {
+            populateRouteSelects();
+            if (mainMap || typeof L === 'undefined') return;
+            try {
+                mainMap = L.map('main-map').setView([50.03, 14.41], 11);
+                setBasemap('osm');
+                HOSPITALS_SEED.forEach(function (h) {
+                    L.circleMarker([h.lat, h.lng], { radius: 6, color: '#fff', fillColor: '#C8102E', fillOpacity: 1 })
+                        .bindPopup('<b>' + h.name + '</b><br>' + h.addr).addTo(mainMap);
+                });
+                var prof = getCurrentProfile();
+                var carKey = prof && prof.car && prof.car !== 'DISPEČINK' ? prof.car : (prof ? prof.id : '');
+                if (state.crewLocations && state.crewLocations[carKey]) {
+                    updateCrewLiveMarker(state.crewLocations[carKey]);
+                }
+                computeRoute(false);
+            } catch (e) {}
+        }
+
+        async function computeRoute(notify) {
+            if (!mainMap || typeof L === 'undefined') return;
+            var fv = document.getElementById('route-from').value;
+            var tv = document.getElementById('route-to').value;
+            var from = { lat: 49.9752, lng: 14.3918 };
+            if (fv === 'MY_GPS' && navigator.geolocation) {
+                try {
+                    var p = await new Promise(function (res, rej) { navigator.geolocation.getCurrentPosition(res, rej, { timeout: 6000 }); });
+                    from = { lat: p.coords.latitude, lng: p.coords.longitude };
+                } catch (e) {}
+            } else if (fv !== 'BASE') {
+                var hf = HOSPITALS_SEED.find(function (x) { return x.id === fv; });
+                if (hf) from = { lat: hf.lat, lng: hf.lng };
+            }
+            var to = HOSPITALS_SEED.find(function (x) { return x.id === tv; }) || HOSPITALS_SEED[0];
+            if (tv === 'CUSTOM') {
+                var q = document.getElementById('route-to-custom').value.trim();
+                if (!q) return;
+                document.getElementById('nav-waze').href = 'https://waze.com/ul?q=' + encodeURIComponent(q) + '&navigate=yes';
+                document.getElementById('nav-mapycz').href = 'https://mapy.cz/zakladni?q=' + encodeURIComponent(q);
+                document.getElementById('nav-gmaps').href = 'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(q);
+                try {
+                    var d = await (await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&q=' + encodeURIComponent(q))).json();
+                    if (d[0]) to = { lat: +d[0].lat, lng: +d[0].lon };
+                } catch (e) { return; }
+            } else {
+                document.getElementById('nav-waze').href = 'https://waze.com/ul?ll=' + to.lat + ',' + to.lng + '&navigate=yes';
+                document.getElementById('nav-mapycz').href = 'https://mapy.cz/zakladni?q=' + encodeURIComponent(to.name + ' ' + to.addr);
+                document.getElementById('nav-gmaps').href = 'https://www.google.com/maps/dir/?api=1&destination=' + to.lat + ',' + to.lng;
+            }
+            if (routePoly) mainMap.removeLayer(routePoly);
+            try {
+                var res = await fetch('https://router.project-osrm.org/route/v1/driving/' + from.lng + ',' + from.lat + ';' + to.lng + ',' + to.lat + '?overview=full&geometries=geojson');
+                var data = await res.json();
+                var r = data.routes[0];
+                routePoly = L.polyline(r.geometry.coordinates.map(function (c) { return [c[1], c[0]]; }), { color: '#2563EB', weight: 6 }).addTo(mainMap);
+                document.getElementById('route-metrics').innerHTML = '<span>' + (r.distance / 1000).toFixed(1) + ' km • ~' + Math.round(r.duration / 60) + ' min</span>';
+            } catch (e) {
+                routePoly = L.polyline([[from.lat, from.lng], [to.lat, to.lng]], { color: '#C8102E', weight: 5 }).addTo(mainMap);
+            }
+            mainMap.fitBounds(routePoly.getBounds(), { padding: [30, 30] });
+            if (notify) toast('Trasa aktualizována');
+        }
+
+        function locateMyGPS() {
+            if (!navigator.geolocation) { toast('GPS nedostupné', 'warn'); return; }
+            navigator.geolocation.getCurrentPosition(function (p) {
+                if (mainMap) mainMap.setView([p.coords.latitude, p.coords.longitude], 14);
+                toast('Poloha zaměřena');
+            }, function () { toast('GPS nedostupné', 'warn'); });
+        }
+
+        function initDispatchMap() {
+            var el = document.getElementById('dispatch-map');
+            if (!el || typeof L === 'undefined') return;
+            try {
+                if (dispatchMap) {
+                    dispatchMap.invalidateSize();
+                    updateDispatchFleetMarkers();
+                    return;
+                }
+                dispatchMap = L.map('dispatch-map').setView([50.02, 14.41], 11);
+                L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(dispatchMap);
+                HOSPITALS_SEED.forEach(function (h) {
+                    L.circleMarker([h.lat, h.lng], { radius: 4, color: '#ffffff', fillColor: '#C8102E', fillOpacity: 0.9 })
+                        .bindTooltip(h.name).addTo(dispatchMap);
+                });
+                updateDispatchFleetMarkers();
+                setTimeout(function () { if (dispatchMap) dispatchMap.invalidateSize(); }, 180);
+            } catch (e) {}
+        }
+
+        function updateDispatchFleetMarkers() {
+            if (!dispatchMap || typeof L === 'undefined') return;
+            try {
+                var crews = getCrewAccounts();
+                var locs = state.crewLocations || {};
+                crews.forEach(function (c) {
+                    var loc = locs[c.car] || locs[c.id];
+                    if (!loc || typeof loc.lat !== 'number' || typeof loc.lng !== 'number') return;
+                    var st = state.fleetStatus[c.id] || 'Volní / U Včely';
+                    var labelHtml = '<div style="display:flex;flex-direction:column;align-items:center;pointer-events:auto;">' +
+                        '<div style="background:#0f172a;color:#FCD116;border:1.5px solid #10B981;padding:1px 6px;border-radius:6px;font-family:monospace;font-size:10px;font-weight:900;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.4);">' + c.car + '</div>' +
+                        '<div class="gps-dot-wrap" style="margin-top:2px;"><div class="gps-dot-ring"></div><div class="gps-dot-core"></div></div></div>';
+                    var icon = L.divIcon({ html: labelHtml, className: '', iconSize: [70, 40], iconAnchor: [35, 30] });
+                    var popupHtml = '<b>🚑 ' + c.car + '</b> • ' + (c.medic || c.name) + '<br>' +
+                        'Stav: <b>' + st + '</b><br>' +
+                        'GPS: ' + loc.lat.toFixed(5) + ', ' + loc.lng.toFixed(5) + ' (±' + (loc.accuracy || 0) + ' m)<br>' +
+                        'Poslední aktualizace: <b>' + (loc.updatedAt || '—') + '</b>';
+                    if (dispatchFleetMarkers[c.car]) {
+                        dispatchFleetMarkers[c.car].setLatLng([loc.lat, loc.lng]);
+                        dispatchFleetMarkers[c.car].setIcon(icon);
+                        dispatchFleetMarkers[c.car].setPopupContent(popupHtml);
+                    } else {
+                        dispatchFleetMarkers[c.car] = L.marker([loc.lat, loc.lng], { icon: icon }).bindPopup(popupHtml).addTo(dispatchMap);
+                    }
+                });
+            } catch (e) {}
+        }
+
+        function focusDispatchVehicleOnMap(carKey) {
+            var loc = state.crewLocations ? state.crewLocations[carKey] : null;
+            if (!loc) {
+                toast('Vůz ' + carKey + ' zatím neposlal GPS polohu', 'warn');
+                return;
+            }
+            if (!dispatchMap) initDispatchMap();
+            setTimeout(function () {
+                if (dispatchMap) {
+                    dispatchMap.setView([loc.lat, loc.lng], 15, { animate: true });
+                    var m = dispatchFleetMarkers[carKey];
+                    if (m) m.openPopup();
+                }
+            }, 120);
+        }
+
+        function fitDispatchMapToFleet() {
+            if (!dispatchMap || typeof L === 'undefined') return;
+            var pts = [];
+            var locs = state.crewLocations || {};
+            Object.keys(locs).forEach(function (k) {
+                if (locs[k] && typeof locs[k].lat === 'number' && typeof locs[k].lng === 'number') {
+                    pts.push([locs[k].lat, locs[k].lng]);
+                }
+            });
+            if (pts.length) dispatchMap.fitBounds(L.latLngBounds(pts), { padding: [40, 40], maxZoom: 14 });
+            else dispatchMap.setView([50.02, 14.41], 11);
+        }
+
+        function renderHospitals() {
+            var q = (document.getElementById('hosp-search').value || '').toLowerCase();
+            document.getElementById('hospitals-grid').innerHTML = HOSPITALS_SEED.filter(function (h) {
+                return !q || (h.name + ' ' + h.addr + ' ' + h.depts.join(' ')).toLowerCase().indexOf(q) !== -1;
+            }).map(function (h) {
+                return '<div class="bg-white dark:bg-ascr-darkcard rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-2 shadow-sm">' +
+                    '<h3 class="font-extrabold">' + h.name + '</h3><p class="text-xs text-slate-500">' + h.addr + '</p>' +
+                    '<div class="flex flex-wrap gap-1">' + h.depts.map(function (d) { return '<span class="text-[10px] px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800">' + d + '</span>'; }).join('') + '</div></div>';
+            }).join('');
+        }
+
+        /* Chat */
+        function renderChat() {
+            var el = document.getElementById('crew-chat-log');
+            if (!el) return;
+            el.innerHTML = state.chat.map(function (m) {
+                return '<div class="flex flex-col ' + (m.from === 'crew' ? 'items-end' : 'items-start') + '">' +
+                    '<div class="px-3.5 py-2 rounded-2xl text-sm ' + (m.from === 'crew' ? 'bg-ascr-red text-white' : 'bg-slate-100 dark:bg-slate-800') + '">' + m.text + '</div>' +
+                    '<span class="text-[10px] font-mono text-slate-400">' + m.time + '</span></div>';
+            }).join('');
+            el.scrollTop = el.scrollHeight;
+        }
+        function sendCrewChat(e) {
+            e.preventDefault();
+            var i = document.getElementById('crew-chat-input');
+            if (!i.value.trim()) return;
+            state.chat.push({ from: 'crew', time: new Date().toTimeString().slice(0, 5), text: i.value.trim() });
+            i.value = '';
+            saveState(true);
+            renderChat();
+        }
+        function sendDispatchChat(e) {
+            e.preventDefault();
+            var i = document.getElementById('dp-chat-input');
+            if (!i.value.trim()) return;
+            state.chat.push({ from: 'dispatch', time: new Date().toTimeString().slice(0, 5), text: i.value.trim() });
+            i.value = '';
+            saveState(true);
+            renderDispatch();
+        }
+
+        /* Settings & Backups */
+        function renderSettings() {
+            var prof = getCurrentProfile();
+            var backups = getDailyBackupKeys();
+            document.getElementById('tab-settings').innerHTML =
+                '<div class="bg-white dark:bg-ascr-darkcard rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 shadow-sm">' +
+                '<h3 class="font-extrabold text-base">🔐 Změna mého uživatelského jména a hesla</h3>' +
+                '<form onsubmit="changeMyCredentials(event, \'crew\')" class="space-y-2.5 text-sm">' +
+                '<input id="crew-new-user" value="' + (prof ? prof.user : '') + '" required placeholder="Uživatelské jméno" class="w-full h-11 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent font-bold">' +
+                '<input id="crew-new-pass" type="password" value="' + (prof ? prof.pass : '') + '" required placeholder="Nové heslo" class="w-full h-11 px-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent font-bold">' +
+                '<button type="submit" class="h-11 px-5 rounded-xl bg-ascr-red text-white font-extrabold">Uložit změny účtu</button></form></div>' +
+                '<div class="bg-white dark:bg-ascr-darkcard rounded-2xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 shadow-sm">' +
+                '<div class="flex flex-wrap items-center justify-between gap-2">' +
+                '<h3 class="font-extrabold text-base">💾 Denní zálohy &amp; JSON obnova</h3>' +
+                '<div class="flex gap-2">' +
+                '<button type="button" onclick="createDailyBackup(true);renderSettings()" class="px-3 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-extrabold">Vytvořit nyní</button>' +
+                '<label class="px-3 py-1.5 rounded-xl bg-slate-700 text-white text-xs font-extrabold cursor-pointer">Import JSON<input type="file" accept=".json" onchange="importJsonBackup(event)" class="hidden"></label>' +
+                '</div></div>' +
+                '<div class="space-y-2 text-xs">' +
+                (backups.map(function (k) {
+                    return '<div class="flex items-center justify-between p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800">' +
+                        '<span class="font-mono font-bold">' + k + '</span>' +
+                        '<div class="flex gap-1.5">' +
+                        '<button type="button" onclick="downloadBackup(\'' + k + '\')" class="px-2.5 py-1 rounded bg-emerald-600 text-white font-bold">JSON</button>' +
+                        '<button type="button" onclick="restoreBackup(\'' + k + '\')" class="px-2.5 py-1 rounded bg-slate-700 text-white font-bold">Obnovit</button>' +
+                        '</div></div>';
+                }).join('') || '<p class="text-slate-500">Zatím žádné zálohy.</p>') +
+                '</div></div>';
+        }
+
+        /* =============================================================
+           12. DISPATCH PORTAL
+        ============================================================== */
+        function syncDispatchOriginWithCrew() {
+            var sel = document.getElementById('dp-assign-car');
+            var fromInp = document.getElementById('dp-job-from');
+            if (!sel || !fromInp) return;
+            var crew = getCrewAccounts().find(function (c) { return c.id === sel.value; });
+            if (crew) fromInp.value = crew.baseAddr;
+        }
+        function toggleDispatchDestType() {
+            var isHosp = document.getElementById('dp-job-dest-type').value === 'hosp';
+            document.getElementById('dp-dest-hosp-wrap').classList.toggle('hidden', !isHosp);
+            document.getElementById('dp-dest-custom-wrap').classList.toggle('hidden', isHosp);
+        }
+        function updateDispatchDeptOptions() {
+            var hId = document.getElementById('dp-job-hosp').value;
+            var h = HOSPITALS_SEED.find(function (x) { return x.id === hId; }) || HOSPITALS_SEED[0];
+            var dSel = document.getElementById('dp-job-dept');
+            if (dSel && h) {
+                dSel.innerHTML = h.depts.map(function (d) { return '<option value="' + d + '">' + d + '</option>'; }).join('');
+            }
+        }
+        function populateDispatchFormSelects() {
+            var crews = getCrewAccounts();
+            var assignSel = document.getElementById('dp-assign-car');
+            var filterSel = document.getElementById('dp-filter-car');
+            if (assignSel) {
+                var prevA = assignSel.value;
+                assignSel.innerHTML = crews.map(function (c) {
+                    return '<option value="' + c.id + '">' + c.car + ' (' + c.medic + ' – ' + c.baseAddr + ')</option>';
+                }).join('');
+                if (prevA) assignSel.value = prevA;
+                else syncDispatchOriginWithCrew();
+            }
+            if (filterSel) {
+                var prev = filterSel.value || 'ALL';
+                filterSel.innerHTML = '<option value="ALL">Všechny posádky</option>' +
+                    crews.map(function (c) { return '<option value="' + c.id + '">' + c.car + ' (' + c.medic + ')</option>'; }).join('');
+                filterSel.value = prev;
+            }
+            var hSel = document.getElementById('dp-job-hosp');
+            if (hSel && !hSel.options.length) {
+                hSel.innerHTML = HOSPITALS_SEED.map(function (h) { return '<option value="' + h.id + '">' + h.name + '</option>'; }).join('');
+                updateDispatchDeptOptions();
+            }
+        }
+        function dispatchCreateJob(e) {
+            e.preventDefault();
+            var carId = document.getElementById('dp-assign-car').value;
+            var crew = getCrewAccounts().find(function (c) { return c.id === carId; }) || getCrewAccounts()[0];
+            var destType = document.getElementById('dp-job-dest-type').value;
+            var hosp = HOSPITALS_SEED.find(function (x) { return x.id === document.getElementById('dp-job-hosp').value; }) || HOSPITALS_SEED[0];
+            var dept = document.getElementById('dp-job-dept').value || '';
+            var customAddr = document.getElementById('dp-job-custom-addr').value.trim();
+            var destName = destType === 'hosp' ? (hosp.name + ' – ' + dept) : (customAddr || 'Vlastní adresa');
+
+            var j = {
+                id: 'DISP-' + Math.floor(1000 + Math.random() * 8999),
+                carId: crew.id,
+                assignedCar: crew.car,
+                status: 'waiting',
+                priority: document.getElementById('dp-job-prio').value,
+                title: document.getElementById('dp-job-title').value.trim(),
+                step: 0,
+                times: { s1: new Date().toTimeString().slice(0, 8), s2: '', s3: '', s4: '', s5: '', s6: '', s7: '' },
+                odometer: { s2: '', s3: '', s4: '', s5: '', s7: '' },
+                sig: null,
+                patients: [{
+                    id: 'p' + Date.now(),
+                    from: document.getElementById('dp-job-from').value.trim() || crew.baseAddr,
+                    destType: destType,
+                    hospId: destType === 'hosp' ? hosp.id : 'CUSTOM',
+                    destName: destName,
+                    pkzt: document.getElementById('dp-job-pkzt').value.trim(),
+                    zp: document.getElementById('dp-job-zp').value.trim() || '111',
+                    kodDopravy: 'DRNR',
+                    note: (document.getElementById('dp-job-transport').value + ' ' + document.getElementById('dp-job-note').value.trim()).trim(),
+                    reqData: null,
+                    reqName: ''
+                }]
+            };
+            state.jobs.unshift(j);
+            saveState(false);
+            if (bc) {
+                try { bc.postMessage({ type: 'NEW_JOB', carId: crew.id, assignedCar: crew.car, jobId: j.id, title: j.title + ' → ' + destName, payload: state }); } catch (err) {}
+            }
+            document.getElementById('dp-job-title').value = '';
+            document.getElementById('dp-job-custom-addr').value = '';
+            document.getElementById('dp-job-note').value = '';
+            document.getElementById('dp-job-pkzt').value = '';
+            renderDispatch();
+            toast('Událost vytvořena a přiřazena posádce ' + crew.car);
+        }
+        function reassignJobCrew(jobId, newCarId) {
+            var j = state.jobs.find(function (x) { return x.id === jobId; });
+            var crew = getCrewAccounts().find(function (c) { return c.id === newCarId; });
+            if (!j || !crew) return;
+            j.carId = crew.id;
+            j.assignedCar = crew.car;
+            saveState(false);
+            if (bc) {
+                try { bc.postMessage({ type: 'NEW_JOB', carId: crew.id, assignedCar: crew.car, jobId: j.id, title: 'Přeřazeno: ' + j.title, payload: state }); } catch (err) {}
+            }
+            renderDispatch();
+            toast('Jízda ' + j.id + ' přeřazena posádce ' + crew.car);
+        }
+
+        function renderDispatch() {
+            var prof = getCurrentProfile();
+            var crews = getCrewAccounts();
+            populateDispatchFormSelects();
+            document.getElementById('dp-whoami').textContent = 'Přihlášen: ' + (prof ? prof.name : 'Dispečink') + ' (' + (prof ? prof.user : '') + ')';
+            document.getElementById('dp-new-user').value = prof ? prof.user : '';
+            document.getElementById('dp-new-pass').value = prof ? prof.pass : '';
+            document.getElementById('dp-fleet-grid').innerHTML = crews.map(function (c) {
+                var cJobs = state.jobs.filter(function (j) { return j.carId === c.id || j.assignedCar === c.car; });
+                var waiting = cJobs.filter(function (j) { return j.status === 'waiting'; }).length;
+                var active = cJobs.filter(function (j) { return j.status === 'active'; }).length;
+                var done = cJobs.filter(function (j) { return j.status === 'done'; }).length;
+                var loc = (state.crewLocations && (state.crewLocations[c.car] || state.crewLocations[c.id])) || null;
+                var gpsBlock = loc
+                    ? '<div class="mt-1 p-2 rounded-lg bg-slate-950/80 border border-emerald-500/40 text-[10px] space-y-1">' +
+                      '<div class="font-mono text-emerald-400 font-bold">📍 ' + loc.lat.toFixed(5) + ', ' + loc.lng.toFixed(5) + '</div>' +
+                      '<div class="text-slate-400">Přesnost: ±' + (loc.accuracy || 0) + ' m • Čas: <b>' + (loc.updatedAt || '—') + '</b></div>' +
+                      '<button type="button" onclick="focusDispatchVehicleOnMap(\'' + c.car + '\')" class="w-full py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold">Ukázat na mapě</button></div>'
+                    : '<div class="mt-1 p-2 rounded-lg bg-slate-950/60 border border-slate-800 text-[10px] text-slate-500 font-bold">GPS poloha zatím nebyla odeslána</div>';
+                return '<div class="bg-slate-900 rounded-2xl border border-slate-800 p-3.5 space-y-1.5">' +
+                    '<div class="flex justify-between items-center"><span class="font-mono font-black text-ascr-yellow">' + c.car + '</span>' +
+                    '<span class="text-[10px] px-2 py-0.5 rounded-full bg-emerald-600 text-white font-bold">' + (state.fleetStatus[c.id] || 'Volní') + '</span></div>' +
+                    '<p class="text-xs font-bold">' + c.medic + '</p>' +
+                    '<p class="text-[11px] text-slate-400">' + c.baseAddr + '</p>' +
+                    '<p class="text-[11px] font-mono text-sky-300">Tachometr: ' + (state.lastOdo[c.id] || '—') + ' km</p>' +
+                    gpsBlock +
+                    '<div class="flex gap-1.5 pt-1 text-[10px] font-bold">' +
+                    '<span class="px-2 py-0.5 rounded bg-slate-800 text-amber-300">Čeká: ' + waiting + '</span>' +
+                    '<span class="px-2 py-0.5 rounded bg-slate-800 text-blue-300">Akt.: ' + active + '</span>' +
+                    '<span class="px-2 py-0.5 rounded bg-slate-800 text-emerald-300">Hot.: ' + done + '</span></div></div>';
+            }).join('');
+
+            if (dispatchMap) updateDispatchFleetMarkers();
+
+            var filterVal = (document.getElementById('dp-filter-car') && document.getElementById('dp-filter-car').value) || 'ALL';
+            var jobsList = filterVal === 'ALL'
+                ? state.jobs
+                : state.jobs.filter(function (j) { return j.carId === filterVal; });
+
+            document.getElementById('dp-jobs-list').innerHTML = jobsList.length ? jobsList.map(function (j) {
+                var reassignSel = j.status !== 'done'
+                    ? '<select onchange="reassignJobCrew(\'' + j.id + '\', this.value)" class="h-7 px-2 rounded-lg bg-slate-950 border border-slate-600 text-[11px] font-bold text-ascr-yellow">' +
+                      crews.map(function (c) {
+                          return '<option value="' + c.id + '"' + ((j.carId === c.id || j.assignedCar === c.car) ? ' selected' : '') + '>→ ' + c.car + '</option>';
+                      }).join('') + '</select>'
+                    : '<span class="font-mono text-[11px] text-emerald-400 font-bold">' + (j.assignedCar || j.carId.toUpperCase()) + '</span>';
+                var pts = j.patients.map(function (p) {
+                    return '<div class="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-slate-900/70 p-2 rounded-lg">' +
+                        '<span>' + p.from + ' → <b>' + p.destName + '</b> (PKZT: ' + (p.pkzt || '—') + ', ZP: ' + (p.zp || '—') + ')</span>' +
+                        (p.reqData ? '<button type="button" onclick="viewReq(\'' + j.id + '\',\'' + p.id + '\')" class="px-2.5 py-1 rounded bg-emerald-600 text-white font-bold">👁️ / Stáhnout žádanku</button>' : '<span class="text-slate-500">bez žádanky</span>') +
+                        '</div>';
+                }).join('');
+                return '<div class="p-3 rounded-xl bg-slate-800/80 border border-slate-700 space-y-2">' +
+                    '<div class="flex flex-wrap items-center justify-between gap-2">' +
+                    '<div><b>' + j.title + '</b> <span class="ml-1.5 text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-slate-900 text-slate-300">' + j.status + '</span></div>' +
+                    '<div class="flex items-center gap-2"><span class="font-mono text-slate-400">' + j.id + ' • ' + calcJobKm(j) + ' km</span>' + reassignSel + '</div></div>' +
+                    '<div class="space-y-1">' + pts + '</div></div>';
+            }).join('') : '<p class="text-slate-400 p-4 text-center">Pro vybranou posádku nejsou žádné jízdy.</p>';
+
+            var dpChat = document.getElementById('dp-chat-log');
+            if (dpChat) {
+                dpChat.innerHTML = state.chat.map(function (m) {
+                    return '<div class="p-2 rounded-lg ' + (m.from === 'dispatch' ? 'bg-ascr-red/30 text-right' : 'bg-slate-800') + '"><b>' + (m.from === 'dispatch' ? 'Dispečink' : 'Posádka') + '</b> (' + m.time + '): ' + m.text + '</div>';
+                }).join('');
+                dpChat.scrollTop = dpChat.scrollHeight;
+            }
+
+            var backups = getDailyBackupKeys();
+            document.getElementById('dp-backups-list').innerHTML = backups.map(function (k) {
+                return '<div class="flex justify-between items-center p-2 rounded-lg bg-slate-800"><span class="font-mono">' + k + '</span>' +
+                    '<div class="flex gap-1"><button type="button" onclick="downloadBackup(\'' + k + '\')" class="px-2 py-0.5 rounded bg-emerald-600 font-bold">JSON</button>' +
+                    '<button type="button" onclick="restoreBackup(\'' + k + '\')" class="px-2 py-0.5 rounded bg-slate-700 font-bold">Obnovit</button></div></div>';
+            }).join('');
+        }
+
+        function exportCSV() {
+            var rows = [['ID', 'Auto', 'Odjezd', 'Příjezd', 'Odkud', 'Kam', 'PKZT', 'ZP', 'Kód dopravy', 'Km']];
+            state.jobs.forEach(function (j) {
+                var km = calcJobKm(j);
+                j.patients.forEach(function (p) {
+                    rows.push([j.id, (j.assignedCar || j.carId.toUpperCase()), j.times.s2 || '', j.times.s5 || j.times.s7 || '', p.from, p.destName, p.pkzt, p.zp, p.kodDopravy, km]);
+                });
+            });
+            var csv = '\uFEFF' + rows.map(function (r) {
+                return r.map(function (x) { return '"' + String(x || '').replace(/"/g, '""') + '"'; }).join(';');
+            }).join('\n');
+            var a = document.createElement('a');
+            a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
+            a.download = 'ASCR_stazka_export.csv';
+            a.click();
+            toast('CSV exportováno');
+        }
+
+        function switchTab(t) {
+            state.tab = t;
+            ['active', 'queue', 'map', 'hospitals', 'stazka', 'contacts', 'chat', 'settings'].forEach(function (k) {
+                var el = document.getElementById('tab-' + k);
+                if (el) el.classList.toggle('hidden', k !== t);
+            });
+            document.querySelectorAll('.side-tab').forEach(function (b) {
+                b.className = b.dataset.tab === t
+                    ? 'side-tab w-full min-h-[44px] px-3 rounded-xl flex items-center justify-center lg:justify-start gap-3 text-sm font-extrabold bg-ascr-red text-white shadow'
+                    : 'side-tab w-full min-h-[44px] px-3 rounded-xl flex items-center justify-center lg:justify-start gap-3 text-sm font-bold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800';
+            });
+            document.querySelectorAll('.mob-tab').forEach(function (b) {
+                b.className = b.dataset.tab === t
+                    ? 'mob-tab flex-1 py-1 rounded-xl flex flex-col items-center gap-0.5 text-[10px] font-extrabold text-ascr-red dark:text-ascr-yellow'
+                    : 'mob-tab flex-1 py-1 rounded-xl flex flex-col items-center gap-0.5 text-[10px] font-bold text-slate-500';
+            });
+            if (t === 'active') renderActiveJob();
+            if (t === 'queue') renderQueue();
+            if (t === 'map') { initMainMap(); setTimeout(function () { if (mainMap) mainMap.invalidateSize(); }, 150); }
+            if (t === 'hospitals') renderHospitals();
+            if (t === 'stazka') renderStazka();
+            if (t === 'contacts') renderContacts();
+            if (t === 'chat') renderChat();
+            if (t === 'settings') renderSettings();
+        }
+
+        function refreshUI() {
+            var prof = getCurrentProfile();
+            if (!prof || !state.session) return;
+            var v = state.session.activeView;
+            if (v === 'crew') {
+                document.getElementById('hdr-car').textContent = (prof.car && prof.car !== 'DISPEČINK') ? prof.car : 'KEZ 328';
+                document.getElementById('hdr-medic').textContent = prof.medic || prof.name;
+                document.getElementById('hdr-status-text').textContent = state.fleetStatus[prof.id] || 'Volní / U Včely';
+                document.getElementById('side-base-lbl').textContent = '📍 ' + (prof.baseAddr || 'Zbraslav');
+                document.getElementById('badge-queue').textContent = state.jobs.filter(function (j) {
+                    return (j.carId === prof.id || j.assignedCar === prof.car) && j.status === 'waiting';
+                }).length;
+                if (state.tab === 'active') renderActiveJob();
+                if (state.tab === 'queue') renderQueue();
+                if (state.tab === 'stazka') renderStazka();
+            } else if (v === 'dispatch') {
+                document.getElementById('hdr-car').textContent = 'DISPEČINK';
+                document.getElementById('hdr-medic').textContent = prof.name;
+                renderDispatch();
+            } else if (v === 'admin') {
+                document.getElementById('hdr-car').textContent = 'ADMIN';
+                document.getElementById('hdr-medic').textContent = prof.name;
+                renderAdmin();
+            }
+        }
+
+        /* =============================================================
+           13. SAFE BOOTSTRAP (IMMEDIATELY STARTS LIVE CZECH CLOCK)
+        ============================================================== */
+        var _booted = false;
+        function bootApp() {
+            if (_booted) return;
+            _booted = true;
+            try {
+                loadState();
+                document.documentElement.classList.toggle('dark', state.theme === 'dark');
+                document.getElementById('theme-icon').textContent = state.theme === 'dark' ? '☀️' : '🌙';
+                document.getElementById('sound-icon').textContent = state.soundOn ? '🔊' : '🔇';
+                updateClocks();
+                setInterval(updateClocks, 1000);
+                if (state.session && getCurrentProfile()) {
+                    showLoggedInView();
+                }
+            } catch (e) {
+                showJsError(e.message || String(e));
+            }
+        }
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bootApp);
+        else bootApp();
+    </script>
+</body>
+</html>
